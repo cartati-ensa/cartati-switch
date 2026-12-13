@@ -1,12 +1,651 @@
-# Contrat A → B (demande d'autorisation) — à compléter dans CFL-21
 openapi: 3.0.3
 info:
-  title: Contrat A → B (demande d'autorisation)
-  version: 0.1.0
+  title: CARTATI – Contrat A → B (Acquéreur → Switch)
+  version: 1.0.0
+  description: |
+    Contrat entre l'équipe A (banque acquéreur, `merchant-service`) et l'équipe B (switch, `switch-service`).
+    Ticket : **CFL-21**. Toute modification = PR relue par A **et** B, puis validée par l'encadrant.
+
+    ## Règles communes appliquées
+    - **Montants** : entiers en **centimes** (`amount: 12550` = 125,50 MAD). `BigDecimal` dans le code, jamais `double`.
+    - **transactionId** : UUID v4 généré par A, transmis **inchangé** à B puis C, présent dans chaque log (MDC) et
+      envoyé aussi dans l'en-tête `X-Transaction-Id`.
+    - **Dates** : ISO 8601 en UTC (`2026-12-14T10:15:30Z`).
+    - **Données sensibles** : le PAN complet et le CVV ne circulent que dans le corps de la requête A → B.
+      Ils ne sont **jamais** journalisés ni renvoyés : les réponses ne contiennent que `maskedPan`. L'OTP n'est jamais journalisé.
+    - **Statuts et codes de refus** : source de vérité = `cartati-issuer/contracts/statuses-and-codes.md` (CFL-23).
+
+    ## Refus = réponse métier, pas une erreur HTTP
+    Un paiement refusé renvoie **HTTP 200** avec `status: REFUSEE` et un `declineCode`.
+    Les codes 4xx/5xx sont réservés aux erreurs techniques (requête invalide, conflit d'idempotence, panne).
+
+    ## Délais (timeouts)
+    | Appel | Délai max | Comportement si dépassé |
+    |-------|-----------|-------------------------|
+    | A → B (toutes les routes) | **8 s** | A garde la transaction `EN_ATTENTE` (jamais `AUTORISEE` par défaut), puis interroge `GET /api/v1/authorizations/{transactionId}` (toutes les 2 s, 5 fois max). Si la réponse reste inconnue, A envoie `POST …/cancel`. |
+    | B → C (contrat CFL-22) | **5 s** | B envoie un reversal à C et répond à A `ANNULEE` + `BANQUE_INDISPONIBLE`. |
+
+    Un timeout ne provoque **jamais** un deuxième débit : A ne réessaie qu'avec le **même** `transactionId` (idempotence).
+
+    ## Idempotence
+    - Clé = `transactionId` (création) ou `refundId` (remboursement).
+    - Même clé + même contenu → B renvoie **la même réponse** (HTTP 200), sans nouvel appel à C.
+    - Même clé + contenu différent → **409** `IDEMPOTENCY_CONFLICT`.
+
+    ## Paiement en ligne (OTP)
+    1. A envoie l'autorisation (`channel: ECOMMERCE`).
+    2. Si C exige un OTP, la réponse est `status: EN_ATTENTE`, `otpRequired: true`. C fournit l'OTP au porteur (application porteur).
+    3. A envoie `POST /api/v1/authorizations/{transactionId}/otp`. La réponse est finale : `AUTORISEE`, ou `REFUSEE` + `OTP_INVALIDE`.
+    4. Sans OTP valide dans les **5 minutes**, la transaction passe `REFUSEE` + `OTP_INVALIDE`.
+
+    ## Transitions de statut visibles par A
+    `EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE` · `AUTORISEE → CAPTUREE | ANNULEE` · `CAPTUREE → REMBOURSEE`
+    (`REMBOURSEE` uniquement quand le cumul des remboursements = montant capturé ; sinon la transaction reste `CAPTUREE`).
+servers:
+  - url: http://switch-service:8083
+    description: Appel de service à service (via Eureka, `lb://switch-service`)
+  - url: http://localhost:8083
+    description: Développement local
+tags:
+  - name: Autorisation
+  - name: Cycle de vie
 paths:
-  /api/switch/authorizations:
+  /api/v1/authorizations:
     post:
-      summary: TODO CFL-21
+      tags: [Autorisation]
+      operationId: requestAuthorization
+      summary: Demande d'autorisation d'un paiement
+      description: |
+        B route la demande vers l'émetteur selon le BIN (ou après détokenisation pour `MOBILE_WALLET`),
+        applique l'anti-fraude, puis renvoie la décision de C. Idempotent sur `transactionId`.
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdHeader'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizationRequest'
+            examples:
+              carteEnLigne:
+                summary: Carte classique, paiement en ligne
+                value:
+                  transactionId: 3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90
+                  amount: 12550
+                  currency: MAD
+                  channel: ECOMMERCE
+                  card:
+                    pan: '4970101234567890'
+                    expiryMonth: 9
+                    expiryYear: 2028
+                    cvv: '123'
+                  merchant:
+                    merchantId: M-0001
+                    name: Boutique Démo CARTATI
+                    terminalId: WEB-01
+                    mcc: '5411'
+                    country: MA
+                  requestedAt: '2026-12-14T10:15:30Z'
+              portefeuilleQr:
+                summary: Portefeuille mobile (QR code)
+                value:
+                  transactionId: 7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d
+                  amount: 4000
+                  currency: MAD
+                  channel: MOBILE_WALLET
+                  wallet:
+                    token: tok_8c1f0e9b2a7d4c3e
+                    cryptogram: 'A1B2C3D4E5F6'
+                  merchant:
+                    merchantId: M-0001
+                    name: Boutique Démo CARTATI
+                    terminalId: TPE-02
+                    mcc: '5411'
+                    country: MA
+                  requestedAt: '2026-12-14T10:20:00Z'
       responses:
         '200':
-          description: TODO
+          description: Décision (acceptée, refusée, en attente d'OTP ou annulée après timeout)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+              examples:
+                autorisee:
+                  value:
+                    transactionId: 3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90
+                    status: AUTORISEE
+                    declineCode: null
+                    authorizationCode: 'A1B2C3'
+                    otpRequired: false
+                    maskedPan: '497010******7890'
+                    amount: 12550
+                    currency: MAD
+                    respondedAt: '2026-12-14T10:15:31Z'
+                otpRequis:
+                  value:
+                    transactionId: 3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90
+                    status: EN_ATTENTE
+                    declineCode: null
+                    authorizationCode: null
+                    otpRequired: true
+                    otpExpiresAt: '2026-12-14T10:20:31Z'
+                    maskedPan: '497010******7890'
+                    amount: 12550
+                    currency: MAD
+                    respondedAt: '2026-12-14T10:15:31Z'
+                refusee:
+                  value:
+                    transactionId: 3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90
+                    status: REFUSEE
+                    declineCode: SOLDE_INSUFFISANT
+                    message: Solde insuffisant
+                    authorizationCode: null
+                    otpRequired: false
+                    maskedPan: '497010******7890'
+                    amount: 12550
+                    currency: MAD
+                    respondedAt: '2026-12-14T10:15:31Z'
+                annuleeTimeout:
+                  value:
+                    transactionId: 3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90
+                    status: ANNULEE
+                    declineCode: BANQUE_INDISPONIBLE
+                    message: Pas de réponse de l'émetteur, annulation automatique envoyée
+                    authorizationCode: null
+                    otpRequired: false
+                    maskedPan: '497010******7890'
+                    amount: 12550
+                    currency: MAD
+                    respondedAt: '2026-12-14T10:15:36Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/authorizations/{transactionId}:
+    get:
+      tags: [Autorisation]
+      operationId: getAuthorization
+      summary: État d'une transaction (utilisé après un timeout côté A)
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      responses:
+        '200':
+          description: Dernier état connu par le switch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/v1/authorizations/{transactionId}/otp:
+    post:
+      tags: [Autorisation]
+      operationId: submitOtp
+      summary: Envoi de l'OTP saisi par le client (paiement en ligne)
+      description: Autorisé uniquement si la transaction est `EN_ATTENTE` avec `otpRequired = true`. 3 essais maximum.
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpRequest'
+            example:
+              otp: '482913'
+      responses:
+        '200':
+          description: Décision finale (`AUTORISEE` ou `REFUSEE` + `OTP_INVALIDE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidState'
+
+  /api/v1/authorizations/{transactionId}/cancel:
+    post:
+      tags: [Cycle de vie]
+      operationId: cancelAuthorization
+      summary: Annulation (avant capture) ou annulation après timeout côté A
+      description: |
+        `EN_ATTENTE` ou `AUTORISEE` → `ANNULEE`. B transmet un reversal à C (contrat CFL-22).
+        Idempotent : annuler deux fois renvoie la même réponse.
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRequest'
+            example:
+              reason: MERCHANT_CANCEL
+      responses:
+        '200':
+          description: Transaction annulée
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidState'
+
+  /api/v1/authorizations/{transactionId}/capture:
+    post:
+      tags: [Cycle de vie]
+      operationId: captureAuthorization
+      summary: Capture d'une transaction autorisée
+      description: |
+        `AUTORISEE` → `CAPTUREE`. Montant ≤ montant autorisé (capture partielle possible, une seule capture).
+        Seules les transactions `CAPTUREE` entrent dans le fichier de compensation du soir.
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+            example:
+              amount: 12550
+      responses:
+        '200':
+          description: Transaction capturée
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidState'
+
+  /api/v1/authorizations/{transactionId}/refunds:
+    post:
+      tags: [Cycle de vie]
+      operationId: refundTransaction
+      summary: Remboursement total ou partiel
+      description: |
+        Uniquement sur une transaction `CAPTUREE`. Plusieurs remboursements partiels possibles ;
+        cumul ≤ montant capturé. Idempotent sur `refundId` (UUID généré par A).
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/CorrelationIdHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+            example:
+              refundId: 9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+              amount: 5000
+      responses:
+        '200':
+          description: Remboursement accepté (ou refusé par l'émetteur, voir `status`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidState'
+
+components:
+  parameters:
+    TransactionIdHeader:
+      name: X-Transaction-Id
+      in: header
+      required: true
+      description: Identique à `transactionId` du corps. Recopié dans le MDC des logs.
+      schema:
+        type: string
+        format: uuid
+    TransactionIdPath:
+      name: transactionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CorrelationIdHeader:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Identifiant de corrélation posé par la Gateway (socle), propagé tel quel.
+      schema:
+        type: string
+
+  schemas:
+    TransactionStatus:
+      type: string
+      description: Statuts partagés (CFL-23)
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+
+    DeclineCode:
+      type: string
+      description: |
+        Codes de refus communs (CFL-23). Présent seulement si `status` = `REFUSEE` ou `ANNULEE`.
+        - `SOLDE_INSUFFISANT` : solde ou provision insuffisant
+        - `CARTE_BLOQUEE` : carte en opposition ou bloquée
+        - `CARTE_EXPIREE` : carte (ou carte virtuelle) expirée
+        - `PLAFOND_DEPASSE` : plafond journalier, mensuel ou de la carte virtuelle dépassé
+        - `OTP_INVALIDE` : OTP faux, expiré ou nombre d'essais dépassé
+        - `SUSPICION_FRAUDE` : refus par l'anti-fraude du switch, ou token/cryptogramme rejoué ou invalide
+        - `BANQUE_INDISPONIBLE` : émetteur injoignable (timeout, circuit ouvert, mode panne)
+      enum:
+        - SOLDE_INSUFFISANT
+        - CARTE_BLOQUEE
+        - CARTE_EXPIREE
+        - PLAFOND_DEPASSE
+        - OTP_INVALIDE
+        - SUSPICION_FRAUDE
+        - BANQUE_INDISPONIBLE
+
+    Channel:
+      type: string
+      description: |
+        `ECOMMERCE` : boutique en ligne (OTP possible) · `POS` : terminal avec saisie de carte ·
+        `MOBILE_WALLET` : terminal, lecture du QR code du portefeuille (token + cryptogramme).
+      enum: [ECOMMERCE, POS, MOBILE_WALLET]
+
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Montant en centimes (unité mineure de la devise)
+
+    Currency:
+      type: string
+      description: Code ISO 4217. Seul `MAD` est accepté pour le projet.
+      enum: [MAD]
+
+    CardData:
+      type: object
+      description: Carte saisie (canaux `ECOMMERCE` et `POS`). Ne jamais journaliser ce bloc.
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan:
+          type: string
+          pattern: '^[0-9]{16}$'
+          description: Numéro de carte complet (valide selon Luhn). Le BIN = 6 premiers chiffres, utilisé pour le routage.
+        expiryMonth:
+          type: integer
+          minimum: 1
+          maximum: 12
+        expiryYear:
+          type: integer
+          minimum: 2026
+          maximum: 2099
+        cvv:
+          type: string
+          pattern: '^[0-9]{3}$'
+          description: Obligatoire pour `ECOMMERCE`, facultatif pour `POS`.
+
+    WalletData:
+      type: object
+      description: Portefeuille mobile (canal `MOBILE_WALLET`). Le switch détokenise via `token-service`.
+      required: [token, cryptogram]
+      properties:
+        token:
+          type: string
+          minLength: 8
+          maxLength: 64
+        cryptogram:
+          type: string
+          minLength: 8
+          maxLength: 64
+          description: À usage unique ; un cryptogramme déjà utilisé est refusé (`SUSPICION_FRAUDE`).
+
+    Merchant:
+      type: object
+      required: [merchantId, name, terminalId, country]
+      properties:
+        merchantId:
+          type: string
+          maxLength: 32
+        name:
+          type: string
+          maxLength: 100
+        terminalId:
+          type: string
+          maxLength: 32
+          description: Terminal physique simulé ou point de vente web (`WEB-01`)
+        mcc:
+          type: string
+          pattern: '^[0-9]{4}$'
+          description: Code catégorie commerçant (optionnel)
+        country:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: Pays ISO 3166-1 alpha-2, utilisé par l'anti-fraude (pays incohérent)
+
+    AuthorizationRequest:
+      type: object
+      description: Exactement un des deux blocs `card` ou `wallet` doit être fourni (`wallet` si et seulement si `channel = MOBILE_WALLET`).
+      required: [transactionId, amount, currency, channel, merchant, requestedAt]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+          description: Généré par A, identique de bout en bout
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        card:
+          $ref: '#/components/schemas/CardData'
+        wallet:
+          $ref: '#/components/schemas/WalletData'
+        merchant:
+          $ref: '#/components/schemas/Merchant'
+        requestedAt:
+          type: string
+          format: date-time
+          description: Horodatage côté A, ISO 8601 UTC
+
+    AuthorizationResponse:
+      type: object
+      required: [transactionId, status, otpRequired, maskedPan, amount, currency, respondedAt]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        declineCode:
+          allOf:
+            - $ref: '#/components/schemas/DeclineCode'
+          nullable: true
+        message:
+          type: string
+          description: Libellé lisible (affichage), jamais utilisé pour la logique
+        authorizationCode:
+          type: string
+          nullable: true
+          pattern: '^[A-Z0-9]{6}$'
+          description: Fourni par l'émetteur quand `status = AUTORISEE`
+        otpRequired:
+          type: boolean
+        otpExpiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        maskedPan:
+          type: string
+          example: '497010******7890'
+          description: 6 premiers + 4 derniers chiffres au maximum
+        amount:
+          $ref: '#/components/schemas/Amount'
+        capturedAmount:
+          type: integer
+          format: int64
+          nullable: true
+        refundedAmount:
+          type: integer
+          format: int64
+          nullable: true
+          description: Cumul des remboursements acceptés
+        currency:
+          $ref: '#/components/schemas/Currency'
+        respondedAt:
+          type: string
+          format: date-time
+
+    OtpRequest:
+      type: object
+      required: [otp]
+      properties:
+        otp:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: Jamais journalisé
+
+    CancelRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [MERCHANT_CANCEL, CUSTOMER_CANCEL, ACQUIRER_TIMEOUT]
+
+    CaptureRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+
+    RefundRequest:
+      type: object
+      required: [refundId, amount]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+          description: Clé d'idempotence du remboursement, générée par A
+        amount:
+          $ref: '#/components/schemas/Amount'
+
+    RefundResponse:
+      type: object
+      required: [transactionId, refundId, refundStatus, amount, transactionStatus, refundedAmount, respondedAt]
+      properties:
+        transactionId:
+          type: string
+          format: uuid
+        refundId:
+          type: string
+          format: uuid
+        refundStatus:
+          type: string
+          enum: [ACCEPTE, REFUSE]
+        declineCode:
+          allOf:
+            - $ref: '#/components/schemas/DeclineCode'
+          nullable: true
+        amount:
+          $ref: '#/components/schemas/Amount'
+        transactionStatus:
+          $ref: '#/components/schemas/TransactionStatus'
+        refundedAmount:
+          type: integer
+          format: int64
+          description: Cumul après ce remboursement
+        respondedAt:
+          type: string
+          format: date-time
+
+    Problem:
+      type: object
+      description: Erreur technique au format RFC 7807 (ProblemDetail, comme le socle)
+      required: [title, status, code]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - IDEMPOTENCY_CONFLICT
+            - TRANSACTION_NOT_FOUND
+            - INVALID_STATE
+            - AMOUNT_EXCEEDED
+            - SERVICE_UNAVAILABLE
+        transactionId:
+          type: string
+          format: uuid
+        timestamp:
+          type: string
+          format: date-time
+
+  responses:
+    BadRequest:
+      description: Requête invalide (champ manquant, format, montant ≤ 0, `card` et `wallet` ensemble…)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            title: Requête invalide
+            status: 400
+            code: VALIDATION_ERROR
+            detail: 'amount : doit être supérieur ou égal à 1'
+            transactionId: 3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90
+            timestamp: '2026-12-14T10:15:30Z'
+    IdempotencyConflict:
+      description: Même `transactionId` (ou `refundId`) déjà reçu avec un contenu différent
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Transaction inconnue du switch
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InvalidState:
+      description: Transition interdite (ex. capture d'une transaction REFUSEE) ou montant dépassé (`AMOUNT_EXCEEDED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: |
+        Le switch lui-même ne peut pas traiter la demande (base indisponible…). Ce n'est pas un refus :
+        A garde la transaction `EN_ATTENTE` et applique la procédure de timeout.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
