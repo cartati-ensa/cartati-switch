@@ -1,0 +1,23 @@
+# Infra locale de dev (Postgres). Les services se lancent avec Maven.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: cartati_switch
+      POSTGRES_USER: ${DB_USERNAME:-cartati}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD doit être défini dans .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  # Bases supplémentaires
+  postgres-init:
+    image: postgres:16
+    depends_on: [postgres]
+    environment:
+      PGPASSWORD: ${DB_PASSWORD}
+    entrypoint: ["sh", "-c", "sleep 5; psql -h postgres -U ${DB_USERNAME:-cartati} -d cartati_switch -c \"CREATE DATABASE cartati_token\" || true"]
+
+volumes:
+  postgres-data:

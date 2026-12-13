@@ -1,0 +1,12 @@
+# Contrat A → B (demande d'autorisation) — à compléter dans CFL-21
+openapi: 3.0.3
+info:
+  title: Contrat A → B (demande d'autorisation)
+  version: 0.1.0
+paths:
+  /api/switch/authorizations:
+    post:
+      summary: TODO CFL-21
+      responses:
+        '200':
+          description: TODO
