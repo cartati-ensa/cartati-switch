@@ -28,3 +28,10 @@ logging:
   pattern:
     # transactionId / correlationId sur chaque ligne (règle commune)
     level: "%5p [%X{correlationId:-}] [%X{transactionId:-}]"
+
+# CFL-38 : table de routage BIN vers service émetteur
+cartati:
+  switch:
+    routing:
+      bin-to-issuer:
+        "400000": issuer-service
