@@ -22,6 +22,24 @@ public class AuthorizationRoutingService {
     public AcquirerAuthorizationResponse authorize(
             AcquirerAuthorizationRequest request
     ) {
+        if ("MOBILE_WALLET".equals(request.channel()) || request.card() == null) {
+            return new AcquirerAuthorizationResponse(
+                    request.transactionId(),
+                    "REFUSEE",
+                    "SUSPICION_FRAUDE",
+                    "Canal MOBILE_WALLET non encore supporté par le routage BIN",
+                    null,
+                    false,
+                    null,
+                    null,
+                    request.amount(),
+                    null,
+                    null,
+                    request.currency(),
+                    Instant.now()
+            );
+        }
+
         String pan = request.card().pan();
 
         String issuerService;
@@ -29,7 +47,7 @@ public class AuthorizationRoutingService {
         try {
             issuerService = binRoutingService.resolveIssuer(pan);
         } catch (UnknownBinException exception) {
-            String maskedPan = "******" + pan.substring(6);
+            String maskedPan = pan.substring(0, 6) + "******" + pan.substring(12);
 
             return new AcquirerAuthorizationResponse(
                     request.transactionId(),
