@@ -24,11 +24,25 @@ pipeline {
                 script { env.TAG = "b${env.BUILD_NUMBER}-${env.GIT_COMMIT.take(7)}" }
                 withCredentials([usernamePassword(credentialsId: 'registry-credentials', usernameVariable: 'U', passwordVariable: 'P')]) {
                     sh '''
+                      set -e
                       echo "$P" | docker login "$REGISTRY" -u "$U" --password-stdin
+                      trap 'docker logout "$REGISTRY" >/dev/null 2>&1 || true' EXIT
+                      # Le registre coupe parfois une requête (timeout réseau) : jusqu'à 3 essais par image.
+                      push_retry() {
+                        for i in 1 2 3; do
+                          docker push "$1" && return 0
+                          echo "Push de $1 échoué (essai $i/3), nouvel essai dans 15 s"
+                          sleep 15
+                        done
+                        return 1
+                      }
                       for m in $MODULES; do
-                        docker build -f $m/Dockerfile -t $REGISTRY/$ORG/$m:$TAG -t $REGISTRY/$ORG/$m:latest .
-                        docker push $REGISTRY/$ORG/$m:$TAG
-                        docker push $REGISTRY/$ORG/$m:latest
+                        # Le label relie le paquet ghcr.io au dépôt : il hérite des droits du dépôt (sinon « denied »)
+                        docker build -f $m/Dockerfile \\
+                          --label "org.opencontainers.image.source=https://github.com/cartati-ensa/cartati-switch" \\
+                          -t $REGISTRY/$ORG/$m:$TAG -t $REGISTRY/$ORG/$m:latest .
+                        push_retry "$REGISTRY/$ORG/$m:$TAG"
+                        push_retry "$REGISTRY/$ORG/$m:latest"
                       done
                     '''
                 }
