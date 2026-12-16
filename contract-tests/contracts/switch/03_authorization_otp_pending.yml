@@ -1,0 +1,45 @@
+description: |
+  A -> B : l'emetteur exige une authentification OTP. Le switch relaie fidelement la decision :
+  200 avec status EN_ATTENTE, otpRequired=true et otpExpiresAt renseigne. authorizationCode doit
+  etre absent/null tant que l'OTP n'est pas valide. otpExpiresAt, maskedPan et respondedAt renvoyes
+  par l'emetteur sont assertes a l'identique. Donnees fictives uniquement (PAN fictif Luhn-valide).
+request:
+  method: POST
+  url: /api/v1/authorizations
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d"
+  body:
+    transactionId: "7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d"
+    amount: 12550
+    currency: "MAD"
+    channel: "ECOMMERCE"
+    card:
+      pan: "4000001234567899"
+      expiryMonth: 9
+      expiryYear: 2028
+      cvv: "123"
+    merchant:
+      merchantId: "M-0001"
+      name: "Boutique Demo CARTATI"
+      terminalId: "WEB-01"
+      mcc: "5411"
+      country: "MA"
+    requestedAt: "2026-12-14T10:15:30Z"
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d"
+    status: "EN_ATTENTE"
+    otpRequired: true
+    otpExpiresAt: "2026-12-14T10:20:31Z"
+    amount: 12550
+    currency: "MAD"
+    maskedPan: "400000******7899"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"

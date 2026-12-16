@@ -1,0 +1,250 @@
+package com.cartati.switching.contract;
+
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+
+import com.cartati.switching.controller.AuthorizationController;
+import com.cartati.switching.journal.TransactionJournalService;
+import com.cartati.switching.journal.TransactionStatus;
+import com.cartati.switching.routing.AuthorizationRoutingService;
+import com.cartati.switching.routing.BinRoutingProperties;
+import com.cartati.switching.routing.BinRoutingService;
+import com.cartati.switching.routing.IssuerAuthorizationRequest;
+import com.cartati.switching.routing.IssuerAuthorizationResponse;
+import com.cartati.switching.routing.IssuerClient;
+import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
+import io.restassured.module.mockmvc.RestAssuredMockMvc;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.mockito.InOrder;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultMatcher;
+
+/**
+ * Base des tests de contrat fournisseur (A -> B) générés par Spring Cloud Contract pour le switch.
+ *
+ * <p>On garde le vrai {@link AuthorizationController}, le vrai {@link AuthorizationRoutingService}
+ * et le vrai {@link BinRoutingService} (routage BIN réel, configuré de façon déterministe via
+ * {@link TestPropertySource}). Seuls les collaborateurs externes sont mockés : {@link IssuerClient}
+ * (appel réseau vers l'émetteur C) et {@link TransactionJournalService} (persistance JPA).
+ *
+ * <p>Les stubs du {@link IssuerClient} sont volontairement restrictifs : le mock ne répond que si la
+ * requête B -> C reçue conserve le {@code transactionId}, reporte {@code amount} vers
+ * {@code amountCents} à l'identique, garde la devise MAD, le canal, l'horodatage et mappe
+ * correctement les objets {@code card} et {@code merchant}. Toute déviation ne correspond à aucun
+ * stub, l'émetteur renvoie {@code null} et le contrat échoue. C'est ainsi que la conservation des
+ * montants/centimes, du transactionId, de requestedAt et le mapping card/merchant sont réellement
+ * vérifiés côté requête, sans mock permissif. Données exclusivement fictives (PAN fictif Luhn-valide,
+ * BIN 400000).
+ *
+ * <p>{@code print = NONE} évite que MockMvc n'affiche le corps de requête (PAN/CVV, même fictifs)
+ * en cas d'échec ; cela ne constitue pas une garantie générale d'absence de fuite. Les gardes
+ * transverses sur les réponses (clés sensibles, invariants métier, ordre et valeurs de
+ * journalisation) sont portées par {@link ContractResponseGuards}.
+ */
+@WebMvcTest(AuthorizationController.class)
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
+@EnableConfigurationProperties(BinRoutingProperties.class)
+@Import({
+        AuthorizationRoutingService.class,
+        BinRoutingService.class,
+        AuthorizationContractBase.ContractResponseGuards.class
+})
+@TestPropertySource(properties = "cartati.switch.routing.bin-to-issuer.400000=issuer-service")
+public abstract class AuthorizationContractBase {
+
+    // UUID v4 fictifs et déterministes, conformes au format du contrat OpenAPI A -> B.
+    private static final UUID APPROVED_ID = UUID.fromString("3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90");
+    private static final UUID DECLINED_ID = UUID.fromString("5c2e9b74-1a3d-4f6b-8e2c-9d7a4b1f0c3e");
+    private static final UUID OTP_ID = UUID.fromString("7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d");
+
+    private static final String ISSUER_SERVICE = "issuer-service";
+    // PAN fictif Luhn-valide, BIN 400000.
+    private static final String PAN = "4000001234567899";
+    private static final long AMOUNT = 12550L;
+    private static final String CURRENCY = "MAD";
+    private static final String CHANNEL = "ECOMMERCE";
+    private static final String MERCHANT_ID = "M-0001";
+    private static final String MERCHANT_COUNTRY = "MA";
+    private static final String CVV = "123";
+    private static final int EXPIRY_MONTH = 9;
+    private static final int EXPIRY_YEAR = 2028;
+    private static final String MASKED_PAN = "400000******7899";
+    private static final String AUTHORIZATION_CODE = "A1B2C3";
+    private static final String DECLINE_CODE = "SOLDE_INSUFFISANT";
+    private static final Instant REQUESTED_AT = Instant.parse("2026-12-14T10:15:30Z");
+    private static final Instant RESPONDED_AT = Instant.parse("2026-12-14T10:15:31Z");
+    private static final Instant OTP_EXPIRES_AT = Instant.parse("2026-12-14T10:20:31Z");
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockBean
+    private IssuerClient issuerClient;
+
+    @MockBean
+    private TransactionJournalService journalService;
+
+    @BeforeEach
+    void setUp() {
+        RestAssuredMockMvc.mockMvc(mockMvc);
+
+        IssuerAuthorizationResponse approved = new IssuerAuthorizationResponse(
+                APPROVED_ID, "AUTORISEE", null, AUTHORIZATION_CODE, false, null, AMOUNT, MASKED_PAN,
+                null, RESPONDED_AT);
+        IssuerAuthorizationResponse declined = new IssuerAuthorizationResponse(
+                DECLINED_ID, "REFUSEE", DECLINE_CODE, null, false, null, null, MASKED_PAN,
+                "Solde insuffisant", RESPONDED_AT);
+        IssuerAuthorizationResponse otpPending = new IssuerAuthorizationResponse(
+                OTP_ID, "EN_ATTENTE", null, null, true, OTP_EXPIRES_AT, null, MASKED_PAN, null,
+                RESPONDED_AT);
+
+        when(issuerClient.authorize(eq(ISSUER_SERVICE), argThat(request -> routedAs(request, APPROVED_ID))))
+                .thenReturn(approved);
+        when(issuerClient.authorize(eq(ISSUER_SERVICE), argThat(request -> routedAs(request, DECLINED_ID))))
+                .thenReturn(declined);
+        when(issuerClient.authorize(eq(ISSUER_SERVICE), argThat(request -> routedAs(request, OTP_ID))))
+                .thenReturn(otpPending);
+    }
+
+    /**
+     * Vérifie que la requête transmise à l'émetteur conserve le transactionId, reporte le montant
+     * en centimes à l'identique, garde devise/canal/horodatage et mappe fidèlement card et merchant.
+     */
+    private static boolean routedAs(IssuerAuthorizationRequest request, UUID transactionId) {
+        return request != null
+                && transactionId.equals(request.transactionId())
+                && PAN.equals(request.pan())
+                && request.amountCents() == AMOUNT
+                && CURRENCY.equals(request.currency())
+                && CHANNEL.equals(request.channel())
+                && MERCHANT_ID.equals(request.merchantId())
+                && MERCHANT_COUNTRY.equals(request.merchantCountry())
+                && CVV.equals(request.cvv())
+                && request.expiryMonth() == EXPIRY_MONTH
+                && request.expiryYear() == EXPIRY_YEAR
+                && REQUESTED_AT.equals(request.requestedAt());
+    }
+
+    /**
+     * Gardes appliquées à toutes les réponses des contrats via le {@link MockMvc} injecté dans
+     * {@link RestAssuredMockMvc} : absence stricte des clés sensibles, invariants métier et
+     * journalisation (CFL-39 : demande journalisée avant l'appel émetteur, réponse journalisée
+     * après, avec les valeurs exactes attendues et un unique appel émetteur).
+     *
+     * <p>Comme {@code AcquirerAuthorizationResponse} sérialise les champs nuls, les invariants
+     * vérifient la <em>valeur</em> nulle et non l'absence de clé.
+     */
+    @TestConfiguration
+    static class ContractResponseGuards {
+
+        @Bean
+        MockMvcBuilderCustomizer contractResponseGuards(
+                IssuerClient issuerClient,
+                TransactionJournalService journalService
+        ) {
+            return builder -> builder
+                    .alwaysExpect(jsonPath("$..pan").doesNotHaveJsonPath())
+                    .alwaysExpect(jsonPath("$..cvv").doesNotHaveJsonPath())
+                    .alwaysExpect(jsonPath("$..cvv2").doesNotHaveJsonPath())
+                    .alwaysExpect(jsonPath("$..cryptogram").doesNotHaveJsonPath())
+                    .alwaysExpect(jsonPath("$..token").doesNotHaveJsonPath())
+                    .alwaysExpect(jsonPath("$..otp").doesNotHaveJsonPath())
+                    .alwaysExpect(businessInvariantsAndJournal(issuerClient, journalService));
+        }
+
+        private static ResultMatcher businessInvariantsAndJournal(
+                IssuerClient issuerClient,
+                TransactionJournalService journalService
+        ) {
+            return result -> {
+                int statusCode = result.getResponse().getStatus();
+                String body = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+                // On ne juge que les réponses métier 200 routées de ce lot ; on ne généralise pas
+                // l'absence d'appel émetteur aux rejets techniques (aucun scénario non-200 ici).
+                if (statusCode != 200 || body == null || body.isBlank()) {
+                    return;
+                }
+
+                UUID txId = UUID.fromString((String) JsonPath.read(body, "$.transactionId"));
+                String status = (String) JsonPath.read(body, "$.status");
+                Object declineCode = readOrNull(body, "$.declineCode");
+                Object authorizationCode = readOrNull(body, "$.authorizationCode");
+
+                // Invariants métier côté réponse (valeur nulle, champs nuls sérialisés).
+                if ("AUTORISEE".equals(status)) {
+                    if (declineCode != null) {
+                        throw new AssertionError("AUTORISEE ne doit pas porter de declineCode");
+                    }
+                    if (authorizationCode == null) {
+                        throw new AssertionError("AUTORISEE doit porter un authorizationCode");
+                    }
+                } else if ("REFUSEE".equals(status)) {
+                    if (authorizationCode != null) {
+                        throw new AssertionError("REFUSEE ne doit pas porter d'authorizationCode");
+                    }
+                } else if ("EN_ATTENTE".equals(status)) {
+                    if (authorizationCode != null) {
+                        throw new AssertionError("EN_ATTENTE ne doit pas porter d'authorizationCode");
+                    }
+                    if (declineCode != null) {
+                        throw new AssertionError("EN_ATTENTE ne doit pas porter de declineCode");
+                    }
+                }
+
+                // CFL-39 : ordre + valeurs exactes de journalisation, et unique appel émetteur.
+                TransactionStatus expectedStatus = TransactionStatus.valueOf(status);
+                InOrder inOrder = inOrder(journalService, issuerClient);
+                inOrder.verify(journalService).recordRequest(
+                        argThat(request -> request != null && txId.equals(request.transactionId())),
+                        eq("issuer-service"));
+                inOrder.verify(issuerClient, times(1)).authorize(
+                        eq("issuer-service"),
+                        argThat(request -> request != null && txId.equals(request.transactionId())));
+                if ("AUTORISEE".equals(status)) {
+                    inOrder.verify(journalService).recordResponse(
+                            eq(txId), eq(expectedStatus), isNull(), eq("A1B2C3"), eq(RESPONDED_AT));
+                } else if ("REFUSEE".equals(status)) {
+                    inOrder.verify(journalService).recordResponse(
+                            eq(txId), eq(expectedStatus), eq("SOLDE_INSUFFISANT"), isNull(),
+                            eq(RESPONDED_AT));
+                } else if ("EN_ATTENTE".equals(status)) {
+                    inOrder.verify(journalService).recordResponse(
+                            eq(txId), eq(expectedStatus), isNull(), isNull(), eq(RESPONDED_AT));
+                }
+
+                // Aucune interaction supplémentaire non vérifiée sur l'émetteur ni le journal.
+                verifyNoMoreInteractions(issuerClient, journalService);
+            };
+        }
+
+        private static Object readOrNull(String body, String path) {
+            try {
+                return JsonPath.read(body, path);
+            } catch (PathNotFoundException absent) {
+                return null;
+            }
+        }
+    }
+}

@@ -72,4 +72,92 @@
             </plugin>
         </plugins>
     </build>
+
+    <!--
+      Tests de contrat fournisseur A -> B (CFL-25, lot 2), isoles sous ce profil.
+      Hors profil : aucune dependance SCC ni source supplementaire -> build et packaging inchanges.
+      Avec le profil : les sources du dossier racine contract-tests/ sont ajoutees, les contrats YAML
+      genèrent des tests MOCKMVC executes par une execution Surefire dediee.
+    -->
+    <profiles>
+        <profile>
+            <id>contract-tests</id>
+            <dependencies>
+                <dependency>
+                    <groupId>org.springframework.cloud</groupId>
+                    <artifactId>spring-cloud-starter-contract-verifier</artifactId>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.6.0</version>
+                        <executions>
+                            <execution>
+                                <id>add-contract-test-sources</id>
+                                <phase>generate-test-sources</phase>
+                                <goals>
+                                    <goal>add-test-source</goal>
+                                </goals>
+                                <configuration>
+                                    <sources>
+                                        <source>${project.basedir}/../contract-tests/java</source>
+                                    </sources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.springframework.cloud</groupId>
+                        <artifactId>spring-cloud-contract-maven-plugin</artifactId>
+                        <version>4.1.4</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <testFramework>JUNIT5</testFramework>
+                            <testMode>MOCKMVC</testMode>
+                            <baseClassForTests>com.cartati.switching.contract.AuthorizationContractBase</baseClassForTests>
+                            <basePackageForTests>com.cartati.switching.contract</basePackageForTests>
+                            <nameSuffixForTests>ContractVerifierTest</nameSuffixForTests>
+                            <contractsDirectory>${project.basedir}/../contract-tests/contracts</contractsDirectory>
+                            <failOnNoContracts>true</failOnNoContracts>
+                        </configuration>
+                    </plugin>
+
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <executions>
+                            <!-- Tests unitaires ordinaires : on exclut les tests de contrat generes. -->
+                            <execution>
+                                <id>default-test</id>
+                                <configuration>
+                                    <excludes>
+                                        <exclude>**/*ContractVerifierTest.java</exclude>
+                                    </excludes>
+                                </configuration>
+                            </execution>
+                            <!-- Execution dediee aux tests de contrat : echoue si aucun n'est execute. -->
+                            <execution>
+                                <id>contract-tests</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <includes>
+                                        <include>**/*ContractVerifierTest.java</include>
+                                    </includes>
+                                    <failIfNoTests>true</failIfNoTests>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
