@@ -1,0 +1,45 @@
+description: |
+  A -> B : refus metier (solde insuffisant) renvoye par l'emetteur et relaye par le switch.
+  Un refus est une reponse metier, pas une erreur HTTP : 200 avec status REFUSEE et declineCode.
+  authorizationCode doit etre absent/null. Le maskedPan et le respondedAt renvoyes par l'emetteur
+  sont assertes a l'identique. Donnees fictives uniquement (PAN fictif Luhn-valide).
+request:
+  method: POST
+  url: /api/v1/authorizations
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "5c2e9b74-1a3d-4f6b-8e2c-9d7a4b1f0c3e"
+  body:
+    transactionId: "5c2e9b74-1a3d-4f6b-8e2c-9d7a4b1f0c3e"
+    amount: 12550
+    currency: "MAD"
+    channel: "ECOMMERCE"
+    card:
+      pan: "4000001234567899"
+      expiryMonth: 9
+      expiryYear: 2028
+      cvv: "123"
+    merchant:
+      merchantId: "M-0001"
+      name: "Boutique Demo CARTATI"
+      terminalId: "WEB-01"
+      mcc: "5411"
+      country: "MA"
+    requestedAt: "2026-12-14T10:15:30Z"
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "5c2e9b74-1a3d-4f6b-8e2c-9d7a4b1f0c3e"
+    status: "REFUSEE"
+    declineCode: "SOLDE_INSUFFISANT"
+    otpRequired: false
+    amount: 12550
+    currency: "MAD"
+    maskedPan: "400000******7899"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"

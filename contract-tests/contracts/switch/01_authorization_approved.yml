@@ -1,0 +1,46 @@
+description: |
+  A -> B : autorisation acceptee d'une carte valide (BIN 400000, ECOMMERCE).
+  Reponse 200 AUTORISEE avec authorizationCode, montant en centimes conserve (amount), devise MAD
+  et PAN masque. Les valeurs renvoyees par l'emetteur (authorizationCode, maskedPan, respondedAt)
+  sont assertees a l'identique pour prouver leur conservation. Donnees fictives uniquement
+  (PAN fictif Luhn-valide).
+request:
+  method: POST
+  url: /api/v1/authorizations
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90"
+  body:
+    transactionId: "3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90"
+    amount: 12550
+    currency: "MAD"
+    channel: "ECOMMERCE"
+    card:
+      pan: "4000001234567899"
+      expiryMonth: 9
+      expiryYear: 2028
+      cvv: "123"
+    merchant:
+      merchantId: "M-0001"
+      name: "Boutique Demo CARTATI"
+      terminalId: "WEB-01"
+      mcc: "5411"
+      country: "MA"
+    requestedAt: "2026-12-14T10:15:30Z"
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90"
+    status: "AUTORISEE"
+    otpRequired: false
+    amount: 12550
+    currency: "MAD"
+    authorizationCode: "A1B2C3"
+    maskedPan: "400000******7899"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"
