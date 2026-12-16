@@ -1,5 +1,8 @@
 package com.cartati.switching.routing;
 
+import com.cartati.switching.common.PanMasker;
+import com.cartati.switching.journal.TransactionJournalService;
+import com.cartati.switching.journal.TransactionStatus;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -9,13 +12,16 @@ public class AuthorizationRoutingService {
 
     private final BinRoutingService binRoutingService;
     private final IssuerClient issuerClient;
+    private final TransactionJournalService journalService;
 
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
-            IssuerClient issuerClient
+            IssuerClient issuerClient,
+            TransactionJournalService journalService
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
+        this.journalService = journalService;
     }
 
 
@@ -23,6 +29,13 @@ public class AuthorizationRoutingService {
             AcquirerAuthorizationRequest request
     ) {
         if ("MOBILE_WALLET".equals(request.channel()) || request.card() == null) {
+            Instant now = Instant.now();
+
+            // CFL-39 : journaliser la demande puis le refus
+            journalService.recordRequest(request, null);
+            journalService.recordResponse(request.transactionId(),
+                    TransactionStatus.REFUSEE, "SUSPICION_FRAUDE", null, now);
+
             return new AcquirerAuthorizationResponse(
                     request.transactionId(),
                     "REFUSEE",
@@ -36,7 +49,7 @@ public class AuthorizationRoutingService {
                     null,
                     null,
                     request.currency(),
-                    Instant.now()
+                    now
             );
         }
 
@@ -47,7 +60,12 @@ public class AuthorizationRoutingService {
         try {
             issuerService = binRoutingService.resolveIssuer(pan);
         } catch (UnknownBinException exception) {
-            String maskedPan = pan.substring(0, 6) + "******" + pan.substring(12);
+            Instant now = Instant.now();
+
+            // CFL-39 : journaliser la demande puis le refus (aucun émetteur pour ce BIN)
+            journalService.recordRequest(request, null);
+            journalService.recordResponse(request.transactionId(),
+                    TransactionStatus.REFUSEE, null, null, now);
 
             return new AcquirerAuthorizationResponse(
                     request.transactionId(),
@@ -57,14 +75,18 @@ public class AuthorizationRoutingService {
                     null,
                     false,
                     null,
-                    maskedPan,
+                    PanMasker.mask(pan),
                     request.amount(),
                     null,
                     null,
                     request.currency(),
-                    Instant.now()
+                    now
             );
         }
+
+        // CFL-39 : journaliser la demande AVANT l'appel à l'émetteur (statut EN_ATTENTE).
+        // Si l'émetteur ne répond pas, la ligne reste EN_ATTENTE (géré par CFL-41).
+        journalService.recordRequest(request, issuerService);
 
         IssuerAuthorizationRequest issuerRequest =
                 new IssuerAuthorizationRequest(
@@ -84,6 +106,17 @@ public class AuthorizationRoutingService {
         IssuerAuthorizationResponse issuerResponse =
                 issuerClient.authorize(issuerService, issuerRequest);
 
+        Instant respondedAt = issuerResponse.respondedAt() != null
+                ? issuerResponse.respondedAt()
+                : Instant.now();
+
+        // CFL-39 : journaliser la réponse de l'émetteur
+        journalService.recordResponse(request.transactionId(),
+                TransactionStatus.fromValue(issuerResponse.status()),
+                issuerResponse.declineCode(),
+                issuerResponse.authorizationCode(),
+                respondedAt);
+
         return new AcquirerAuthorizationResponse(
                 issuerResponse.transactionId(),
                 issuerResponse.status(),
@@ -97,9 +130,7 @@ public class AuthorizationRoutingService {
                 null,
                 null,
                 request.currency(),
-                issuerResponse.respondedAt() != null
-                        ? issuerResponse.respondedAt()
-                        : Instant.now()
+                respondedAt
         );
     }
 }
