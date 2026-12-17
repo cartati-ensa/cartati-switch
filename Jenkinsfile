@@ -1,10 +1,10 @@
-// Pipeline cartati-acquirer: CFL-27 (Jenkins) / CFL-28 (images) / CFL-29 (déploiement)
+// Pipeline cartati-switch: CFL-27 (Jenkins) / CFL-28 (images) / CFL-29 (déploiement)
 pipeline {
     agent any
     environment {
         REGISTRY = credentials('registry-url')   // ghcr.io
         ORG      = 'cartati-ensa'
-        MODULES  = 'switch-service token-service fraud-service clearing-service'
+        MODULES  = 'switch-service token-service'   // uniquement les modules qui existent (fraud/clearing : à ajouter avec leur Dockerfile)
     }
     stages {
         stage('Build') {
@@ -51,9 +51,11 @@ pipeline {
         stage('Déploiement') {
             when { branch 'main' }
             steps {
-                // CFL-29 : décommenter quand /opt/cartati/deploy.sh de Tifawt est livré
-                echo 'TODO CFL-29 : déploiement'
-                // sh 'for m in $MODULES; do /opt/cartati/deploy.sh $m $TAG; done'
+                // CFL-29 : met à jour les conteneurs de la VM (voir cartati-acquirer/deploy/README.md).
+                // Sans /opt/cartati/switch/.env sur la VM, le script ne déploie rien et le build reste vert.
+                withCredentials([usernamePassword(credentialsId: 'registry-credentials', usernameVariable: 'U', passwordVariable: 'P')]) {
+                    sh 'bash deploy/deploy.sh switch "$TAG"'
+                }
             }
         }
     }
