@@ -70,14 +70,42 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+
+            <!--
+              Garde-fou transverse (hors profil comme sous profil) : l'execution Surefire ordinaire
+              (default-test) n'execute JAMAIS les tests de contrat, qu'ils soient fournisseurs
+              (*ContractVerifierTest, generes par SCC) ou consommateurs (*ConsumerContractTest).
+              Cela protege aussi contre d'eventuelles classes compilees residuelles dans target/
+              apres un build avec profil suivi d'un build sans profil et sans clean.
+              Exclusions portees par l'EXECUTION default-test (et non au niveau plugin) pour ne pas
+              contaminer les includes des executions dediees du profil contract-tests.
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>default-test</id>
+                        <configuration>
+                            <excludes>
+                                <exclude>**/*ContractVerifierTest.java</exclude>
+                                <exclude>**/*ConsumerContractTest.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 
     <!--
-      Tests de contrat fournisseur A -> B (CFL-25, lot 2), isoles sous ce profil.
+      Tests de contrat isoles sous ce profil (CFL-25) :
+        - FOURNISSEUR A -> B (lot 2) : contrats YAML -> tests MOCKMVC generes par SCC ;
+        - CONSOMMATEUR B -> C (lot 3B) : le vrai IssuerClient joue contre les stubs WireMock de C
+          via Stub Runner (mode LOCAL, port dynamique), sans Eureka/PostgreSQL/issuer reels.
       Hors profil : aucune dependance SCC ni source supplementaire -> build et packaging inchanges.
-      Avec le profil : les sources du dossier racine contract-tests/ sont ajoutees, les contrats YAML
-      genèrent des tests MOCKMVC executes par une execution Surefire dediee.
+      Les exclusions garantissant que ces tests ne tournent pas dans l'execution ordinaire
+      (default-test) sont portees par le build de base ci-dessus.
     -->
     <profiles>
         <profile>
@@ -86,6 +114,12 @@
                 <dependency>
                     <groupId>org.springframework.cloud</groupId>
                     <artifactId>spring-cloud-starter-contract-verifier</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <!-- Tests consommateurs B -> C : stubs WireMock de C rejoues via Stub Runner. -->
+                <dependency>
+                    <groupId>org.springframework.cloud</groupId>
+                    <artifactId>spring-cloud-starter-contract-stub-runner</artifactId>
                     <scope>test</scope>
                 </dependency>
             </dependencies>
@@ -131,16 +165,11 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-surefire-plugin</artifactId>
                         <executions>
-                            <!-- Tests unitaires ordinaires : on exclut les tests de contrat generes. -->
-                            <execution>
-                                <id>default-test</id>
-                                <configuration>
-                                    <excludes>
-                                        <exclude>**/*ContractVerifierTest.java</exclude>
-                                    </excludes>
-                                </configuration>
-                            </execution>
-                            <!-- Execution dediee aux tests de contrat : echoue si aucun n'est execute. -->
+                            <!--
+                              Execution dediee aux tests de contrat FOURNISSEUR (A -> B), generes par SCC.
+                              Leur exclusion de l'execution ordinaire (default-test) est portee par le
+                              build de base. Echoue si aucun test fournisseur n'est execute.
+                            -->
                             <execution>
                                 <id>contract-tests</id>
                                 <phase>test</phase>
@@ -150,6 +179,24 @@
                                 <configuration>
                                     <includes>
                                         <include>**/*ContractVerifierTest.java</include>
+                                    </includes>
+                                    <failIfNoTests>true</failIfNoTests>
+                                </configuration>
+                            </execution>
+                            <!--
+                              Execution dediee aux tests de contrat CONSOMMATEUR (B -> C) : le vrai
+                              IssuerClient joue contre les stubs WireMock de l'emetteur C via Stub Runner.
+                              Echoue si aucun test consommateur n'est execute (garde-fou absence de tests).
+                            -->
+                            <execution>
+                                <id>consumer-contract-tests</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <includes>
+                                        <include>**/*ConsumerContractTest.java</include>
                                     </includes>
                                     <failIfNoTests>true</failIfNoTests>
                                 </configuration>
