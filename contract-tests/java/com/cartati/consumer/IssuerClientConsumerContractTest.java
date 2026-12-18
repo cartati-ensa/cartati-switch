@@ -83,24 +83,32 @@ class IssuerClientConsumerContractTest {
     private static final Instant RESPONDED_AT = Instant.parse("2026-12-14T10:15:31Z");
     private static final String MASKED_PAN = "400000******7890";
 
+    // CFL-48 : le scénario "accepté immédiat" du fournisseur C est désormais en POS (ECOMMERCE -> OTP).
     private static final UUID APPROVED_ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
     private static final UUID DECLINED_ID = UUID.fromString("22222222-2222-2222-2222-222222222222");
     private static final UUID INVALID_AMOUNT_ID = UUID.fromString("33333333-3333-3333-3333-333333333333");
+    private static final UUID OTP_PENDING_ID = UUID.fromString("aaaa0001-0000-0000-0000-000000000001");
+    private static final UUID OTP_VALID_ID = UUID.fromString("aaaa0002-0000-0000-0000-000000000002");
+    private static final UUID OTP_STATE_EXPIRED_ID = UUID.fromString("aaaa0006-0000-0000-0000-000000000006");
 
     @Autowired
     private IssuerClient issuerClient;
 
     private static IssuerAuthorizationRequest requestFor(UUID transactionId, long amountCents) {
+        return requestFor(transactionId, amountCents, CHANNEL);
+    }
+
+    private static IssuerAuthorizationRequest requestFor(UUID transactionId, long amountCents, String channel) {
         return new IssuerAuthorizationRequest(
-                transactionId, PAN, EXPIRY_MONTH, EXPIRY_YEAR, amountCents, CURRENCY, CHANNEL,
+                transactionId, PAN, EXPIRY_MONTH, EXPIRY_YEAR, amountCents, CURRENCY, channel,
                 MERCHANT_ID, REQUESTED_AT, CVV, MERCHANT_COUNTRY);
     }
 
-    /** Scénario 1 : autorisation acceptée (HTTP 200, AUTORISEE). */
+    /** Scénario 1 : autorisation acceptée immédiatement (POS, HTTP 200, AUTORISEE). */
     @Test
     void autorisation_acceptee_est_correctement_deserialisee() {
         IssuerAuthorizationResponse response =
-                issuerClient.authorize(ISSUER_SERVICE, requestFor(APPROVED_ID, 12550L));
+                issuerClient.authorize(ISSUER_SERVICE, requestFor(APPROVED_ID, 12550L, "POS"));
 
         assertThat(response).isNotNull();
         assertThat(response.transactionId()).isEqualTo(APPROVED_ID);
@@ -114,6 +122,50 @@ class IssuerClientConsumerContractTest {
         assertThat(response.declineCode()).isNull();
         assertThat(response.otpRequired()).isFalse();
         assertThat(response.otpExpiresAt()).isNull();
+    }
+
+    /** CFL-48 — Scénario OTP 1 : paiement ECOMMERCE -> 200 EN_ATTENTE, otpRequired=true, otpExpiresAt. */
+    @Test
+    void attente_otp_est_correctement_deserialisee() {
+        IssuerAuthorizationResponse response =
+                issuerClient.authorize(ISSUER_SERVICE, requestFor(OTP_PENDING_ID, 12550L, "ECOMMERCE"));
+
+        assertThat(response).isNotNull();
+        assertThat(response.transactionId()).isEqualTo(OTP_PENDING_ID);
+        assertThat(response.status()).isEqualTo("EN_ATTENTE");
+        assertThat(response.otpRequired()).isTrue();
+        assertThat(response.otpExpiresAt()).isNotNull();
+        assertThat(response.authorizationCode()).isNull();
+        assertThat(response.declineCode()).isNull();
+        assertThat(response.maskedPan()).isEqualTo(MASKED_PAN);
+    }
+
+    /** CFL-48 — Scénario OTP 2 : soumission d'un OTP correct via le vrai IssuerClient.submitOtp -> AUTORISEE. */
+    @Test
+    void soumission_otp_correct_est_correctement_deserialisee() {
+        IssuerAuthorizationResponse response =
+                issuerClient.submitOtp(ISSUER_SERVICE, OTP_VALID_ID, "482913");
+
+        assertThat(response).isNotNull();
+        assertThat(response.transactionId()).isEqualTo(OTP_VALID_ID);
+        assertThat(response.status()).isEqualTo("AUTORISEE");
+        assertThat(response.authorizationCode()).isEqualTo("A1B2C3");
+        assertThat(response.otpRequired()).isFalse();
+        assertThat(response.declineCode()).isNull();
+    }
+
+    /** CFL-48 — Scénario OTP 3 : lecture d'état (GET) d'un OTP expiré sans soumission -> REFUSEE + OTP_INVALIDE. */
+    @Test
+    void lecture_etat_otp_expire_est_correctement_deserialisee() {
+        IssuerAuthorizationResponse response =
+                issuerClient.getState(ISSUER_SERVICE, OTP_STATE_EXPIRED_ID);
+
+        assertThat(response).isNotNull();
+        assertThat(response.transactionId()).isEqualTo(OTP_STATE_EXPIRED_ID);
+        assertThat(response.status()).isEqualTo("REFUSEE");
+        assertThat(response.declineCode()).isEqualTo("OTP_INVALIDE");
+        assertThat(response.otpRequired()).isFalse();
+        assertThat(response.authorizationCode()).isNull();
     }
 
     /** Scénario 2 : refus métier (HTTP 200, REFUSEE + declineCode), pas une erreur HTTP. */

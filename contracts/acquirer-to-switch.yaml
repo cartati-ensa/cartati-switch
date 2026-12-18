@@ -38,6 +38,16 @@ info:
     3. A envoie `POST /api/v1/authorizations/{transactionId}/otp`. La réponse est finale : `AUTORISEE`, ou `REFUSEE` + `OTP_INVALIDE`.
     4. Sans OTP valide dans les **5 minutes**, la transaction passe `REFUSEE` + `OTP_INVALIDE`.
 
+    ## OTP — précision proposée (CFL-48, à relire A/B/C ; pas encore un accord collectif)
+    Comportement réellement implémenté, cohérent avec « 3 essais » :
+    - **1er/2e OTP incorrect** : `200` `EN_ATTENTE`, `otpRequired: true`, **`declineCode: null`**, `message` (essais
+      restants) ; la boutique laisse ressaisir.
+    - **3e OTP incorrect** ou **expiration (5 min)** : `200` `REFUSEE` + `OTP_INVALIDE`.
+    - **OTP correct mais carte opposée entre-temps** : refus métier au recontrôle → `200` `REFUSEE` + `CARTE_BLOQUEE`.
+    - **Rejeu** après décision finale : réponse finale rejouée (idempotent). Erreurs techniques : `4xx/5xx` Problem
+      (404 inconnue, 400 format, 409 état, 503 émetteur indisponible), jamais un `200` inventé.
+    - **`GET /api/v1/authorizations/{transactionId}`** : rend visible l'expiration d'un OTP jamais soumis.
+
     ## Transitions de statut visibles par A
     `EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE` · `AUTORISEE → CAPTUREE | ANNULEE` · `CAPTUREE → REMBOURSEE`
     (`REMBOURSEE` uniquement quand le cumul des remboursements = montant capturé ; sinon la transaction reste `CAPTUREE`).
