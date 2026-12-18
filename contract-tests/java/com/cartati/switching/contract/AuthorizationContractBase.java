@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 import com.cartati.switching.controller.AuthorizationController;
+import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionStatus;
 import com.cartati.switching.routing.AuthorizationRoutingService;
@@ -125,6 +126,23 @@ public abstract class AuthorizationContractBase {
                 .thenReturn(declined);
         when(issuerClient.authorize(eq(ISSUER_SERVICE), argThat(request -> routedAs(request, OTP_ID))))
                 .thenReturn(otpPending);
+
+        // CFL-48 : recordResponse renvoie désormais la décision réellement persistée (garde-fou
+        // anti-rétrogradation) ; relay() bâtit la réponse A à partir de cet instantané. Le mock
+        // reflète ce retour, sinon decision.status() lève une NPE. Les valeurs correspondent à
+        // l'état conservé attendu ; les arguments transmis restent vérifiés par ContractResponseGuards.
+        when(journalService.recordResponse(
+                eq(APPROVED_ID), eq(TransactionStatus.AUTORISEE), isNull(), eq(AUTHORIZATION_CODE), eq(RESPONDED_AT)))
+                .thenReturn(new JournalDecision(
+                        TransactionStatus.AUTORISEE, null, AUTHORIZATION_CODE, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
+        when(journalService.recordResponse(
+                eq(DECLINED_ID), eq(TransactionStatus.REFUSEE), eq(DECLINE_CODE), isNull(), eq(RESPONDED_AT)))
+                .thenReturn(new JournalDecision(
+                        TransactionStatus.REFUSEE, DECLINE_CODE, null, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
+        when(journalService.recordResponse(
+                eq(OTP_ID), eq(TransactionStatus.EN_ATTENTE), isNull(), isNull(), eq(RESPONDED_AT)))
+                .thenReturn(new JournalDecision(
+                        TransactionStatus.EN_ATTENTE, null, null, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
     }
 
     /**
