@@ -53,23 +53,36 @@ public class TransactionJournalService {
     }
 
 
+    /**
+     * CFL-48 : enregistrement garde-fou de la décision, au point de persistance et en transaction courte
+     * (aucun appel réseau sous verrou). Verrou pessimiste + relecture : une réponse {@code EN_ATTENTE}
+     * arrivée tardivement ne rétrograde jamais une décision finale déjà conservée (AUTORISEE/REFUSEE/…).
+     * Renvoie un instantané cohérent avec l'état réellement persisté.
+     */
     @Transactional
-    public TransactionJournalEntry recordResponse(
+    public JournalDecision recordResponse(
             UUID transactionId,
             TransactionStatus status,
             String declineCode,
             String authorizationCode,
             Instant respondedAt
     ) {
-        TransactionJournalEntry entry = repository.findByTransactionId(transactionId)
+        TransactionJournalEntry entry = repository.findByTransactionIdForUpdate(transactionId)
                 .orElseThrow(() -> new IllegalStateException(
                         "Transaction absente du journal : " + transactionId));
 
-        entry.applyResponse(status, declineCode, authorizationCode, respondedAt);
-
-        log.info("[transactionId={}] Réponse journalisée : statut={}, codeRefus={}",
-                transactionId, status, declineCode);
-        return entry;
+        boolean alreadyTerminal = entry.getStatus() != TransactionStatus.EN_ATTENTE;
+        if (alreadyTerminal && status == TransactionStatus.EN_ATTENTE) {
+            // Réponse EN_ATTENTE tardive : on conserve la décision finale déjà enregistrée.
+            log.info("[transactionId={}] Réponse EN_ATTENTE tardive ignorée (statut conservé={})",
+                    transactionId, entry.getStatus());
+        } else {
+            entry.applyResponse(status, declineCode, authorizationCode, respondedAt);
+            log.info("[transactionId={}] Réponse journalisée : statut={}, codeRefus={}",
+                    transactionId, status, declineCode);
+        }
+        return new JournalDecision(entry.getStatus(), entry.getDeclineCode(), entry.getAuthorizationCode(),
+                entry.getMaskedPan(), entry.getAmount(), entry.getCurrency(), entry.getRespondedAt());
     }
 
 
