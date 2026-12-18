@@ -1,10 +1,15 @@
-# Tests de contrat fournisseur — switch B (CFL-25, lot 2)
+# Tests de contrat — switch B (CFL-25)
+
+Ce dossier regroupe les tests de contrat du switch, isolés sous le profil Maven `contract-tests`
+du module `switch-service` (hors profil : aucune dépendance SCC ajoutée, build/packaging inchangés) :
+
+- **Fournisseur A -> B** (lot 2) — section ci-dessous ;
+- **Consommateur B -> C** (lot 3B) — voir [« Tests de contrat consommateur B -> C »](#tests-de-contrat-consommateur-b---c-cfl-25-lot-3b).
+
+## Tests de contrat fournisseur — A -> B (lot 2)
 
 Interface couverte : **A -> B**, `POST /api/v1/authorizations`, d'après le contrat OpenAPI
 `contracts/acquirer-to-switch.yaml`. Outil : Spring Cloud Contract 4.1.4 (MockMvc, JUnit 5).
-
-Ces tests sont isolés sous le profil Maven `contract-tests` du module `switch-service` :
-hors profil, aucune dépendance SCC n'est ajoutée et le build/packaging reste inchangé.
 
 ## Organisation
 
@@ -23,8 +28,16 @@ Depuis la racine du dépôt `cartati-switch` :
 ```bash
 # build standard (sans SCC) — doit rester inchangé
 mvn -B clean verify
+```
 
-# tests de contrat : génère les tests MockMvc, les exécute, puis package le JAR de stubs
+> **Important** : depuis le lot 3B, le profil `contract-tests` exécute **aussi** les tests
+> consommateurs **B → C**. Ceux-ci exigent que les **stubs Maven de l'émetteur C** soient
+> **préalablement installés en local** (`~/.m2`) — voir
+> [« Prérequis : stubs de C dans le dépôt Maven local »](#prérequis--stubs-de-c-dans-le-dépôt-maven-local).
+
+```bash
+# tests de contrat (fournisseur A→B + consommateur B→C) :
+# génère/exécute les tests, puis package le JAR de stubs
 mvn -B -Pcontract-tests clean verify
 ```
 
@@ -126,3 +139,94 @@ anticiper CFL-40/41/45.
    `declineCode` non nul ; il échouerait contre le code actuel. Le scénario est donc **bloqué** et
    documenté ici plutôt que verrouillé sur le comportement actuel. *Requis pour débloquer* :
    attribuer un `declineCode` conforme au refus pour BIN inconnu.
+
+---
+
+# Tests de contrat consommateur B -> C (CFL-25, lot 3B)
+
+Interface couverte : **B -> C**, `POST /api/v1/authorizations`, d'après le contrat OpenAPI
+`cartati-issuer/contracts/switch-to-issuer.yaml` (CFL-22). On vérifie que le **vrai** client HTTP du
+switch sait émettre une requête conforme à C et interpréter sa réponse.
+
+## Principe
+
+- On exerce le **vrai** `IssuerClient` de production, construit avec le `RestClient.Builder`
+  **`@LoadBalanced`** réel (`config/IssuerClientConfig`). Aucun mock d'`IssuerClient` ni de
+  `RestClient`, aucun mapping WireMock écrit à la main.
+- Les stubs WireMock **réellement générés par l'émetteur C** sont rejoués par **Spring Cloud Contract
+  Stub Runner** en mode **LOCAL**, sur **port dynamique**. Spring Cloud LoadBalancer résout le nom
+  logique `http://issuer-service/...` (serviceId = artifactId du JAR de stubs) vers ce port — comme en
+  production, mais sans Eureka.
+- **Contexte minimal et isolé** : `java/com/cartati/consumer/IssuerClientConsumerContractTest.java`.
+  La config est une `@Configuration` *primaire* fournie via `classes` (empêche le chargement de
+  `SwitchServiceApplication`, de JPA et de PostgreSQL) ; le test vit dans `com.cartati.consumer`, hors
+  du package de balayage de l'application (`com.cartati.switching`), donc non détectable par les autres
+  tests. Eureka est désactivé par propriété. Données exclusivement fictives.
+
+## Prérequis : stubs de C dans le dépôt Maven local
+
+Le JAR de stubs de l'émetteur doit être présent dans `~/.m2` avec sa **version explicite**
+`0.1.0-SNAPSHOT` et le classifier `stubs`. Depuis le dépôt **`cartati-issuer`** :
+
+```bash
+# génère les tests fournisseurs de C, régénère puis installe le JAR de stubs dans ~/.m2
+mvn -B -Pcontract-tests clean install
+# -> installe com.cartati:issuer-service:0.1.0-SNAPSHOT:stubs
+```
+
+> `0.1.0-SNAPSHOT` est une version **mutable** : toujours réinstaller depuis un `cartati-issuer`
+> propre et à jour avant de lancer les tests consommateurs, pour ne pas rejouer d'anciens stubs.
+
+## Lancer les tests (depuis `cartati-switch`)
+
+```bash
+# fournisseur (A->B) + consommateur (B->C) + tests ordinaires
+mvn -B -Pcontract-tests clean verify
+
+# build ordinaire (hors profil) : ni fournisseur ni consommateur ne s'exécutent
+mvn -B clean verify
+```
+
+L'exécution Surefire dédiée `consumer-contract-tests` (`**/*ConsumerContractTest.java`,
+`failIfNoTests=true`) fait échouer le build si aucun test consommateur n'est découvert ; l'absence du
+JAR de stubs fait échouer le contexte Spring (`No stubs or contracts were found for [...]`).
+
+## Scénarios (build vert)
+
+1. **Autorisation acceptée** — 200 `AUTORISEE`, `authorizationCode=A1B2C3`,
+   `authorizedAmountCents=12550`, `maskedPan`, `respondedAt` désérialisé en `Instant`, `declineCode`
+   nul, `otpRequired=false`.
+2. **Refus métier** — 200 `REFUSEE` / `SOLDE_INSUFFISANT` (pas une exception HTTP), `transactionId`
+   conservé, `authorizationCode` nul, champs OTP nuls/false.
+3. **Montant invalide** — 400 `application/problem+json` : vérifie **strictement** le statut `400`
+   (un 404 de stub non apparié ferait échouer le test, jamais réussir), le `Content-Type` compatible
+   `application/problem+json`, et le corps JSON structuré (`code=VALIDATION_ERROR`, `detail` non vide).
+
+## Correctif de production associé
+
+Les tests consommateurs ont révélé que `IssuerClientConfig` construisait son `RestClient` via
+`RestClient.builder()` « nu », qui sérialisait les `Instant` en **timestamp epoch** au lieu d'**ISO-8601
+UTC** — non conforme au contrat B -> C. Correctif minimal et idiomatique : utiliser
+`RestClientBuilderConfigurer` pour appliquer les `HttpMessageConverters` de Spring Boot
+(`ObjectMapper` partagé, dates ISO), en préservant `@LoadBalanced` et l'ordre des convertisseurs.
+
+## Portée et limites
+
+- **Scénario « transactionId mismatch » non reproductible** ici : `IssuerClient` construit l'en-tête
+  `X-Transaction-Id` à partir du `transactionId` du corps ; l'incohérence est impossible sans modifier
+  le code de production. Ce cas reste couvert côté *fournisseur* de C.
+- **OTP B -> C non couvert** : aucun stub OTP n'existe encore chez C → à traiter avec **CFL-48**.
+- Ces tests prouvent le **contrat HTTP** (forme de la requête et interprétation de la réponse). Ils ne
+  valident **pas** la découverte Eureka de production (remplacée par la résolution « stubbée »), ni un
+  **rejet effectif par le véritable émetteur**, qui n'est pas appelé directement.
+- Stub Runner journalise les corps de requête (données **fictives**) à un niveau verbeux pendant les
+  tests ; aucune donnée réelle n'est exposée.
+
+## Partage des stubs : état actuel
+
+Pour l'instant, les stubs de C sont partagés **uniquement par installation locale** dans `~/.m2`
+(`mvn -Pcontract-tests clean install` côté `cartati-issuer`). Il n'existe **pas encore** de dépôt Maven
+distant (GitHub Packages Maven, à distinguer de GHCR pour les images Docker) ni d'intégration CI
+opérationnelle : les étapes de tests de contrat restent **commentées** dans les Jenkinsfile.
+**L'intégration Jenkins n'est donc pas terminée** ; versionnage immuable et partage distant restent à
+coordonner dans **CFL-27** (avec Malika).
