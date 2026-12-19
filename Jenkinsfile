@@ -5,6 +5,20 @@ pipeline {
         REGISTRY = credentials('registry-url')   // ghcr.io
         ORG      = 'cartati-ensa'
         MODULES  = 'switch-service token-service'   // uniquement les modules qui existent (fraud/clearing : à ajouter avec leur Dockerfile)
+        // CFL-25 — references d'amorçage des compagnons (SHA complets, passees explicitement au
+        // runner). Le depot courant (B) n'est PAS fige sur B_REF : il suit le checkout SCM teste.
+        CFL25_C_REF = '7b1911b3829657e166ec56a2f6f8435693f50ecc'  // cartati-issuer
+        CFL25_B_REF = 'fc99b82ac27ef54d4a52d1a01d43a67aa0631194'  // cartati-switch (lot 4A)
+        CFL25_A_REF = 'a14d66036a8eb68367d4005c1e67c9da4b9c58dd'  // cartati-acquirer (lot 4B)
+        CFL25_C_URL = 'https://github.com/cartati-ensa/cartati-issuer.git'
+        CFL25_B_URL = 'https://github.com/cartati-ensa/cartati-switch.git'
+        CFL25_A_URL = 'https://github.com/cartati-ensa/cartati-acquirer.git'
+        // Chemin EXACT de l'execution courante (pas de glob run-*), partage entre le runner,
+        // archiveArtifacts et junit.
+        CFL25_RUN_REL = "cfl25-ci-evidence/run-${BUILD_NUMBER}"
+        // Identifiant NEUF de l'execution : le runner le depose dans <evidence>/.run-owner ; le post
+        // ne publie que si CE build possede le dossier (jamais le contenu d'un ancien run).
+        CFL25_RUN_ID  = "${BUILD_TAG}"
     }
     stages {
         stage('Build') {
@@ -12,12 +26,51 @@ pipeline {
         }
         stage('Tests') {
             steps { sh 'mvn -B verify' }
-            post { always { junit allowEmptyResults: true, testResults: '**/target/surefire-reports/*.xml' } }
+            // Portee EXPLICITE aux modules reels : ne ramasse PAS les checkouts de contrat
+            // (cfl25-ci-work/…/src-*/*/target) que le glob **/target/... capturerait au build suivant.
+            post { always { junit allowEmptyResults: true, testResults: 'switch-service/target/surefire-reports/TEST-*.xml, token-service/target/surefire-reports/TEST-*.xml' } }
         }
-        // CFL-25 : décommenter quand le profil contract-tests existe
-        // stage('Tests de contrat') {
-        //     steps { sh 'mvn -B -Pcontract-tests verify' }
-        // }
+        // CFL-25 — Chaine de contrat C -> B -> A, APRES les tests ordinaires et AVANT les images.
+        // Tout tourne dans ce job via le runner ci/cfl25-contracts.sh : aucun build job: en attente,
+        // aucun Maven en arriere-plan, aucun -T. Le depot courant (B) suit le checkout SCM ; C et A
+        // sont epingles sur CFL25_*_REF. Depot Maven vide propre au run.
+        stage('Contrats C->B->A') {
+            steps {
+                sh '''
+                  set -e
+                  export CFL25_ROLE=B
+                  export CFL25_CURRENT_SRC="$WORKSPACE"
+                  export CFL25_EVIDENCE_DIR="$WORKSPACE/${CFL25_RUN_REL}"
+                  export CFL25_WORK="$WORKSPACE/cfl25-ci-work/run-${BUILD_NUMBER}"
+                  export CFL25_RUN_ID="${CFL25_RUN_ID}"
+                  echo "HEAD teste = $(git rev-parse HEAD) ; CHANGE_ID=${CHANGE_ID:-} CHANGE_TARGET=${CHANGE_TARGET:-}"
+                  chmod +x ci/cfl25-contracts.sh
+                  ci/cfl25-contracts.sh
+                '''
+            }
+            post {
+                always {
+                    // try/finally : archivage et junit tentes tous deux ; FAILURE conserve sur echec.
+                    // Chemin EXACT de CE run (CFL25_RUN_REL), jamais de fallback run-* sur d'anciens runs.
+                    script {
+                        def pErr = null
+                        def owner = "${CFL25_RUN_REL}/.run-owner"
+                        if (!fileExists(owner) || readFile(owner).trim() != env.BUILD_TAG) {
+                            pErr = new Exception("Dossier de preuve non possede par ce build (collision/ancien contenu) : ${CFL25_RUN_REL}")
+                        } else {
+                            try {
+                                archiveArtifacts artifacts: "${CFL25_RUN_REL}/**", allowEmptyArchive: false
+                            } catch (e) { pErr = e }
+                            try {
+                                junit allowEmptyResults: false,
+                                      testResults: "${CFL25_RUN_REL}/*/surefire/TEST-*ContractVerifierTest.xml, ${CFL25_RUN_REL}/*/surefire/TEST-*ConsumerContractTest.xml"
+                            } catch (e) { if (pErr == null) pErr = e }
+                        }
+                        if (pErr != null) { throw pErr }
+                    }
+                }
+            }
+        }
         stage('Images Docker') {
             when { branch 'main' }
             steps {
