@@ -19,7 +19,12 @@ Interface couverte : **A -> B**, `POST /api/v1/authorizations`, d'après le cont
   déterministe via `@TestPropertySource` (`bin-to-issuer.400000=issuer-service`).
 - `contracts/switch/*.yml` — contrats YAML (corps imbriqué `card` / `merchant`, `amount` en
   centimes, en-tête `X-Transaction-Id` aligné sur le `transactionId` du corps ; UUID v4 fictifs,
-  PAN fictif Luhn-valide de BIN 400000).
+  PAN fictif Luhn-valide de BIN 400000). Les fichiers sont **sans préfixe numérique** (p. ex.
+  `authorization_approved.yml`, et non `01_...`) : la convention SCC « numéro suivi d'un
+  underscore » regrouperait sinon les contrats d'un même dossier en un **scénario WireMock
+  ordonné** (`scenarioName` + `requiredScenarioState`/`newScenarioState`), forçant un consommateur
+  du JAR de stubs à les rejouer dans l'ordre. Noms neutres ⇒ **trois stubs indépendants**, appelables
+  dans n'importe quel ordre.
 
 ## Lancer les tests
 
@@ -103,11 +108,11 @@ tests visent à vérifier ; ils ne sont **pas** énumérés explicitement dans l
 
 ### Réalisés (build vert)
 
-1. **Autorisation acceptée** — `01_authorization_approved.yml` : 200 `AUTORISEE`,
+1. **Autorisation acceptée** — `authorization_approved.yml` : 200 `AUTORISEE`,
    `authorizationCode`, `amount` conservé, `maskedPan`.
-2. **Refus solde insuffisant** — `02_authorization_declined.yml` : 200 `REFUSEE` /
+2. **Refus solde insuffisant** — `authorization_declined.yml` : 200 `REFUSEE` /
    `SOLDE_INSUFFISANT`, sans `authorizationCode`.
-3. **OTP requis** — `03_authorization_otp_pending.yml` : 200 `EN_ATTENTE`, `otpRequired=true`,
+3. **OTP requis** — `authorization_otp_pending.yml` : 200 `EN_ATTENTE`, `otpRequired=true`,
    `otpExpiresAt` présent, sans `authorizationCode`.
 
 ### Bloqués (non implémentés — correction métier à coordonner)
