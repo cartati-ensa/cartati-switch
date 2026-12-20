@@ -174,4 +174,93 @@ public class AuthorizationRoutingService {
                 decision.respondedAt() != null ? decision.respondedAt() : respondedAt
         );
     }
-}
+
+    /**
+     * CFL-69 : annulation A→B→C.
+     * Traduit le motif A→B en raison B→C, envoie le reversal à l'émetteur,
+     * met à jour le journal et renvoie la réponse à A.
+     */
+    public AcquirerAuthorizationResponse cancel(UUID transactionId, String reason) {
+        TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
+                .orElseThrow(() -> new UnknownTransactionException(transactionId));
+
+        String issuerReason = "ACQUIRER_TIMEOUT".equals(reason) ? "TIMEOUT" : "CANCELLATION";
+
+        IssuerOperationResponse issuerResponse =
+                issuerClient.reverse(entry.getIssuerService(), transactionId, issuerReason);
+
+        Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
+        TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
+        journalService.recordResponse(transactionId, newStatus, issuerResponse.declineCode(), null, respondedAt);
+
+        return new AcquirerAuthorizationResponse(
+                transactionId,
+                newStatus.name(),
+                issuerResponse.declineCode(),
+                issuerResponse.message(),
+                null, false, null,
+                entry.getMaskedPan(),
+                entry.getAmount(), null, null,
+                entry.getCurrency(),
+                respondedAt
+        );
+    }
+
+    /**
+     * CFL-69 : capture A→B→C.
+     * Transmet la capture à l'émetteur, met à jour le journal (AUTORISEE → CAPTUREE)
+     * et renvoie la réponse à A.
+     */
+    public AcquirerAuthorizationResponse capture(UUID transactionId, long amountCents) {
+        TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
+                .orElseThrow(() -> new UnknownTransactionException(transactionId));
+
+        IssuerOperationResponse issuerResponse =
+                issuerClient.capture(entry.getIssuerService(), transactionId, amountCents);
+
+        Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
+        TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
+        journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+
+        return new AcquirerAuthorizationResponse(
+                transactionId,
+                newStatus.name(),
+                null, issuerResponse.message(), null,
+                false, null,
+                entry.getMaskedPan(),
+                entry.getAmount(),
+                issuerResponse.capturedAmountCents(),
+                null,
+                entry.getCurrency(),
+                respondedAt
+        );
+    }
+
+    /**
+     * CFL-69 : remboursement A→B→C.
+     * Transmet le remboursement à l'émetteur avec l'operationId = refundId de A (idempotence),
+     * met à jour le journal et renvoie la réponse à A au format RefundResponse.
+     */
+    public RefundResponse refund(UUID transactionId, UUID refundId, long amountCents) {
+        TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
+                .orElseThrow(() -> new UnknownTransactionException(transactionId));
+
+        IssuerOperationResponse issuerResponse =
+                issuerClient.refund(entry.getIssuerService(), transactionId, refundId, amountCents);
+
+        Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
+        TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
+        journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+
+        boolean success = "SUCCESS".equals(issuerResponse.result());
+        return new RefundResponse(
+                transactionId,
+                refundId,
+                success ? "ACCEPTE" : "REFUSE",
+                issuerResponse.declineCode(),
+                amountCents,
+                newStatus.name(),
+                issuerResponse.refundedAmountCents() != null ? issuerResponse.refundedAmountCents() : 0L,
+                respondedAt
+        );
+    }

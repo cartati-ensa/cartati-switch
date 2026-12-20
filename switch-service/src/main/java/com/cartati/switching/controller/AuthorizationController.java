@@ -4,7 +4,12 @@ package com.cartati.switching.controller;
 import com.cartati.switching.routing.AcquirerAuthorizationRequest;
 import com.cartati.switching.routing.AcquirerAuthorizationResponse;
 import com.cartati.switching.routing.AuthorizationRoutingService;
+import com.cartati.switching.routing.CancelRequest;
+import com.cartati.switching.routing.CaptureRequest;
 import com.cartati.switching.routing.OtpSubmission;
+import com.cartati.switching.routing.RefundRequest;
+import com.cartati.switching.routing.RefundResponse;
+import jakarta.validation.Valid;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.*;
 
@@ -55,5 +60,44 @@ public class AuthorizationController {
             throw new IllegalArgumentException("otp must be 6 digits");
         }
         return authorizationRoutingService.submitOtp(UUID.fromString(transactionId), request.otp());
+    }
+
+    /** CFL-69 : annulation A→B→C — EN_ATTENTE ou AUTORISEE → ANNULEE. */
+    @PostMapping("/{transactionId}/cancel")
+    public AcquirerAuthorizationResponse cancel(
+            @PathVariable UUID transactionId,
+            @RequestHeader("X-Transaction-Id") String transactionIdHeader,
+            @Valid @RequestBody CancelRequest request
+    ) {
+        if (!transactionId.toString().equals(transactionIdHeader)) {
+            throw new IllegalArgumentException("X-Transaction-Id does not match transactionId");
+        }
+        return authorizationRoutingService.cancel(transactionId, request.reason());
+    }
+
+    /** CFL-69 : capture A→B→C — AUTORISEE → CAPTUREE. */
+    @PostMapping("/{transactionId}/capture")
+    public AcquirerAuthorizationResponse capture(
+            @PathVariable UUID transactionId,
+            @RequestHeader("X-Transaction-Id") String transactionIdHeader,
+            @Valid @RequestBody CaptureRequest request
+    ) {
+        if (!transactionId.toString().equals(transactionIdHeader)) {
+            throw new IllegalArgumentException("X-Transaction-Id does not match transactionId");
+        }
+        return authorizationRoutingService.capture(transactionId, request.amount());
+    }
+
+    /** CFL-69 : remboursement A→B→C — CAPTUREE → REMBOURSEE (ou reste CAPTUREE si partiel). */
+    @PostMapping("/{transactionId}/refunds")
+    public RefundResponse refund(
+            @PathVariable UUID transactionId,
+            @RequestHeader("X-Transaction-Id") String transactionIdHeader,
+            @Valid @RequestBody RefundRequest request
+    ) {
+        if (!transactionId.toString().equals(transactionIdHeader)) {
+            throw new IllegalArgumentException("X-Transaction-Id does not match transactionId");
+        }
+        return authorizationRoutingService.refund(transactionId, request.refundId(), request.amount());
     }
 }
