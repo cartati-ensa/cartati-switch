@@ -13,6 +13,11 @@ Projet SOA CARTATI · Jira : clé **CFL** · board « CFL – Équipe B (Switch)
 
 
 
+## Place dans la chaîne
+`merchant-service` (A) → **switch-service** (B, routage par BIN, journal avec le `transactionId` partagé) →
+`issuer-service` (C). Le switch relaie aussi la lecture d'état et la soumission d'OTP. Schéma et parcours de
+démonstration : `cartati-acquirer/docs/demo.md`.
+
 ## Lancer en local
 ```bash
 cp .env.example .env          # puis remplir les mots de passe
