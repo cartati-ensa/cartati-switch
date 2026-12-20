@@ -114,6 +114,10 @@ tests visent à vérifier ; ils ne sont **pas** énumérés explicitement dans l
    `SOLDE_INSUFFISANT`, sans `authorizationCode`.
 3. **OTP requis** — `authorization_otp_pending.yml` : 200 `EN_ATTENTE`, `otpRequired=true`,
    `otpExpiresAt` présent, sans `authorizationCode`.
+4. **Capture totale (CFL-70)** — `capture_captured.yml` : `POST /api/v1/authorizations/{id}/capture`,
+   200 `CAPTUREE`, `amount` et `capturedAmount` conservés en centimes, `maskedPan`, sans `declineCode`.
+   Côté fournisseur, la base vérifie la lecture du journal, l'unique appel de capture à l'émetteur avec
+   le montant exact et la journalisation de la réponse.
 
 ### Bloqués (non implémentés — correction métier à coordonner)
 
