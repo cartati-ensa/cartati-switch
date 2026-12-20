@@ -203,11 +203,12 @@ postcheck_C(){
 postcheck_B(){
   local src="$1" module="$2" out="$3"
   java "$VERIFIER" surefire --dir "$out/surefire" \
-       --expect com.cartati.switching.contract.SwitchContractVerifierTest:3 \
+       --expect com.cartati.switching.contract.SwitchContractVerifierTest:4 \
        --expect com.cartati.consumer.IssuerClientConsumerContractTest:6 \
        --require-case com.cartati.switching.contract.SwitchContractVerifierTest#validate_authorization_approved \
        --require-case com.cartati.switching.contract.SwitchContractVerifierTest#validate_authorization_declined \
        --require-case com.cartati.switching.contract.SwitchContractVerifierTest#validate_authorization_otp_pending \
+       --require-case com.cartati.switching.contract.SwitchContractVerifierTest#validate_capture_captured \
        --require-case com.cartati.consumer.IssuerClientConsumerContractTest#autorisation_acceptee_est_correctement_deserialisee \
        --require-case com.cartati.consumer.IssuerClientConsumerContractTest#refus_metier_est_une_reponse_200_pas_une_exception_http \
        --require-case com.cartati.consumer.IssuerClientConsumerContractTest#attente_otp_est_correctement_deserialisee \
@@ -222,7 +223,7 @@ postcheck_B(){
        --require-prop-eq "maven.repo.local=$RUN_REPO" --require-prop-eq "localRepository=$RUN_REPO" | tee "$out/check-xmlprops.txt"
   [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
   java "$VERIFIER" stubs --jar "$RUN_REPO/com/cartati/switch-service/0.1.0-SNAPSHOT/switch-service-0.1.0-SNAPSHOT-stubs.jar" \
-       --gav com.cartati:switch-service:0.1.0-SNAPSHOT:stubs --min-mappings 3 --no-scenario \
+       --gav com.cartati:switch-service:0.1.0-SNAPSHOT:stubs --min-mappings 4 --no-scenario \
        --contracts-dir "$src/contract-tests/contracts/switch" | tee "$out/check-stubs.txt"
   [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
   check_and_archive_stub B "$src" "$module" switch-service "$out" || return 1
@@ -231,10 +232,11 @@ postcheck_B(){
 postcheck_A(){
   local src="$1" module="$2" out="$3"
   java "$VERIFIER" surefire --dir "$out/surefire" \
-       --expect com.cartati.consumer.SwitchClientConsumerContractTest:3 \
+       --expect com.cartati.consumer.SwitchClientConsumerContractTest:4 \
        --require-case com.cartati.consumer.SwitchClientConsumerContractTest#autorisation_acceptee_est_correctement_deserialisee \
        --require-case com.cartati.consumer.SwitchClientConsumerContractTest#refus_metier_est_une_reponse_200_pas_une_exception_http \
-       --require-case com.cartati.consumer.SwitchClientConsumerContractTest#attente_otp_est_correctement_deserialisee | tee "$out/check-surefire.txt"
+       --require-case com.cartati.consumer.SwitchClientConsumerContractTest#attente_otp_est_correctement_deserialisee \
+       --require-case com.cartati.consumer.SwitchClientConsumerContractTest#capture_totale_est_correctement_deserialisee | tee "$out/check-surefire.txt"
   [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
   java "$VERIFIER" resolution --log "$out/build.log" --group com.cartati --artifact switch-service --type jar --classifier stubs --version 0.1.0-SNAPSHOT \
        --expect-jar "$RUN_REPO/com/cartati/switch-service/0.1.0-SNAPSHOT/switch-service-0.1.0-SNAPSHOT-stubs.jar" --check-exists | tee "$out/check-resolution.txt"

@@ -9,7 +9,7 @@ pipeline {
         // runner). Le depot courant (B) n'est PAS fige sur B_REF : il suit le checkout SCM teste.
         CFL25_C_REF = '7b1911b3829657e166ec56a2f6f8435693f50ecc'  // cartati-issuer
         CFL25_B_REF = 'fc99b82ac27ef54d4a52d1a01d43a67aa0631194'  // cartati-switch (lot 4A)
-        CFL25_A_REF = 'a14d66036a8eb68367d4005c1e67c9da4b9c58dd'  // cartati-acquirer (lot 4B)
+        CFL25_A_REF = '01df550dbe9ab34b907bb5713ed83562845b078e'  // cartati-acquirer (CFL-70 : test consommateur de capture)
         CFL25_C_URL = 'https://github.com/cartati-ensa/cartati-issuer.git'
         CFL25_B_URL = 'https://github.com/cartati-ensa/cartati-switch.git'
         CFL25_A_URL = 'https://github.com/cartati-ensa/cartati-acquirer.git'
