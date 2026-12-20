@@ -1,0 +1,30 @@
+description: |
+  A -> B (CFL-70) : capture totale d'une transaction autorisee (POST /api/v1/authorizations/{id}/capture).
+  Reponse 200 CAPTUREE ; montant autorise et montant capture en centimes, devise MAD, PAN masque et
+  horodatage de l'emetteur conserves. Le switch relaie la capture a l'emetteur (contrat B -> C,
+  POST /api/v1/captures) et journalise la reponse (CFL-39). Donnees fictives uniquement.
+request:
+  method: POST
+  url: /api/v1/authorizations/9b8e7d6c-5a4b-4c3d-8e2f-1a0b9c8d7e6f/capture
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "9b8e7d6c-5a4b-4c3d-8e2f-1a0b9c8d7e6f"
+  body:
+    amount: 12550
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "9b8e7d6c-5a4b-4c3d-8e2f-1a0b9c8d7e6f"
+    status: "CAPTUREE"
+    otpRequired: false
+    amount: 12550
+    capturedAmount: 12550
+    currency: "MAD"
+    maskedPan: "400000******7899"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"

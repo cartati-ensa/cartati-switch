@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -11,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.cartati.switching.controller.AuthorizationController;
 import com.cartati.switching.journal.JournalDecision;
+import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionStatus;
 import com.cartati.switching.routing.AuthorizationRoutingService;
@@ -19,11 +21,13 @@ import com.cartati.switching.routing.BinRoutingService;
 import com.cartati.switching.routing.IssuerAuthorizationRequest;
 import com.cartati.switching.routing.IssuerAuthorizationResponse;
 import com.cartati.switching.routing.IssuerClient;
+import com.cartati.switching.routing.IssuerOperationResponse;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
 import io.restassured.module.mockmvc.RestAssuredMockMvc;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.mockito.InOrder;
@@ -78,6 +82,8 @@ public abstract class AuthorizationContractBase {
     private static final UUID APPROVED_ID = UUID.fromString("3f6c1a52-8e4b-4d1f-9a7e-2b5c6d7e8f90");
     private static final UUID DECLINED_ID = UUID.fromString("5c2e9b74-1a3d-4f6b-8e2c-9d7a4b1f0c3e");
     private static final UUID OTP_ID = UUID.fromString("7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d");
+    // CFL-70 : capture d'une transaction déjà autorisée (déjà présente dans le journal).
+    private static final UUID CAPTURED_ID = UUID.fromString("9b8e7d6c-5a4b-4c3d-8e2f-1a0b9c8d7e6f");
 
     private static final String ISSUER_SERVICE = "issuer-service";
     // PAN fictif Luhn-valide, BIN 400000.
@@ -143,6 +149,18 @@ public abstract class AuthorizationContractBase {
                 eq(OTP_ID), eq(TransactionStatus.EN_ATTENTE), isNull(), isNull(), eq(RESPONDED_AT)))
                 .thenReturn(new JournalDecision(
                         TransactionStatus.EN_ATTENTE, null, null, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
+
+        // CFL-70 : capture. La transaction autorisée est lue dans le journal (émetteur, PAN masqué,
+        // montant, devise), la capture est relayée à l'émetteur avec le montant exact, puis la réponse
+        // CAPTUREE est journalisée. Le mock émetteur ne répond qu'aux arguments exacts.
+        TransactionJournalEntry authorized = mock(TransactionJournalEntry.class);
+        when(authorized.getIssuerService()).thenReturn(ISSUER_SERVICE);
+        when(authorized.getMaskedPan()).thenReturn(MASKED_PAN);
+        when(authorized.getAmount()).thenReturn(AMOUNT);
+        when(authorized.getCurrency()).thenReturn(CURRENCY);
+        when(journalService.findByTransactionId(CAPTURED_ID)).thenReturn(Optional.of(authorized));
+        when(issuerClient.capture(ISSUER_SERVICE, CAPTURED_ID, AMOUNT)).thenReturn(new IssuerOperationResponse(
+                CAPTURED_ID, null, "SUCCESS", null, "CAPTUREE", AMOUNT, null, null, RESPONDED_AT));
     }
 
     /**
@@ -229,6 +247,21 @@ public abstract class AuthorizationContractBase {
                     if (declineCode != null) {
                         throw new AssertionError("EN_ATTENTE ne doit pas porter de declineCode");
                     }
+                }
+
+                // CFL-70 : capture — lecture du journal, unique appel de capture à l'émetteur avec le
+                // montant exact, puis journalisation de la réponse CAPTUREE.
+                if ("CAPTUREE".equals(status)) {
+                    if (declineCode != null) {
+                        throw new AssertionError("CAPTUREE ne doit pas porter de declineCode");
+                    }
+                    InOrder captureOrder = inOrder(journalService, issuerClient);
+                    captureOrder.verify(journalService).findByTransactionId(txId);
+                    captureOrder.verify(issuerClient, times(1)).capture(eq("issuer-service"), eq(txId), eq(AMOUNT));
+                    captureOrder.verify(journalService).recordResponse(
+                            eq(txId), eq(TransactionStatus.CAPTUREE), isNull(), isNull(), eq(RESPONDED_AT));
+                    verifyNoMoreInteractions(issuerClient, journalService);
+                    return;
                 }
 
                 // CFL-39 : ordre + valeurs exactes de journalisation, et unique appel émetteur.
