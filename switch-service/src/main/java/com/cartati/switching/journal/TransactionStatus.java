@@ -1,6 +1,8 @@
 package com.cartati.switching.journal;
 
 
+import java.util.Locale;
+
 public enum TransactionStatus {
     EN_ATTENTE,
     AUTORISEE,
@@ -14,7 +16,7 @@ public enum TransactionStatus {
             return EN_ATTENTE;
         }
         try {
-            return TransactionStatus.valueOf(value.trim().toUpperCase());
+            return TransactionStatus.valueOf(value.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException unknownStatus) {
             return EN_ATTENTE;
         }
