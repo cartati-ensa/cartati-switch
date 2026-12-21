@@ -166,7 +166,7 @@ public abstract class AuthorizationContractBase {
                 .thenReturn(new JournalDecision(
                         TransactionStatus.REFUSEE, DECLINE_CODE, null, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
         when(journalService.recordResponse(
-                eq(OTP_ID), eq(TransactionStatus.EN_ATTENTE), isNull(), isNull(), eq(RESPONDED_AT)))
+                eq(OTP_ID), eq(TransactionStatus.EN_ATTENTE), isNull(), isNull(), eq(RESPONDED_AT), eq(OTP_EXPIRES_AT)))
                 .thenReturn(new JournalDecision(
                         TransactionStatus.EN_ATTENTE, null, null, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
 
@@ -302,8 +302,9 @@ public abstract class AuthorizationContractBase {
                             eq(txId), eq(expectedStatus), eq("SOLDE_INSUFFISANT"), isNull(),
                             eq(RESPONDED_AT));
                 } else if ("EN_ATTENTE".equals(status)) {
+                    // CFL-40 : l'échéance de l'OTP est conservée pour répondre à l'identique à un doublon.
                     inOrder.verify(journalService).recordResponse(
-                            eq(txId), eq(expectedStatus), isNull(), isNull(), eq(RESPONDED_AT));
+                            eq(txId), eq(expectedStatus), isNull(), isNull(), eq(RESPONDED_AT), eq(OTP_EXPIRES_AT));
                 }
 
                 // Aucune interaction supplémentaire non vérifiée sur l'émetteur ni le journal.

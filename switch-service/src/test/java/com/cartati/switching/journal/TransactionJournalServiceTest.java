@@ -158,4 +158,45 @@ class TransactionJournalServiceTest {
         assertEquals(TransactionStatus.AUTORISEE, duplicate.entry().getStatus());
         assertEquals("A1B2C3", duplicate.entry().getAuthorizationCode());
     }
+
+    @Test
+    void findOrRecordRequest_sameIdDifferentAmount_isAConflict() {
+        UUID id = UUID.randomUUID();
+        journalService.findOrRecordRequest(request(id), "issuer-service");
+        AcquirerAuthorizationRequest other = new AcquirerAuthorizationRequest(
+                id, 99900L, "MAD", "ECOMMERCE",
+                new CardData(PAN, 9, 2028, CVV),
+                new MerchantData("M-0001", "Boutique Démo", "WEB-01", "5411", "MA"),
+                Instant.parse("2026-12-14T10:15:30Z"));
+
+        assertThrows(IdempotencyConflictException.class,
+                () -> journalService.findOrRecordRequest(other, "issuer-service"));
+    }
+
+    @Test
+    void pendingOtp_expiryIsKept_thenClearedByTheFinalDecision() {
+        UUID id = UUID.randomUUID();
+        Instant expiresAt = Instant.parse("2026-12-14T10:20:31Z");
+        journalService.findOrRecordRequest(request(id), "issuer-service");
+
+        journalService.recordResponse(id, TransactionStatus.EN_ATTENTE, null, null, Instant.now(), expiresAt);
+        assertEquals(expiresAt, repository.findByTransactionId(id).orElseThrow().getOtpExpiresAt());
+
+        journalService.recordResponse(id, TransactionStatus.AUTORISEE, null, "A1B2C3", Instant.now());
+        assertNull(repository.findByTransactionId(id).orElseThrow().getOtpExpiresAt());
+    }
+
+    /** Le fichier de compensation exige le code d'autorisation : la capture ne doit pas l'effacer. */
+    @Test
+    void captureAndRefund_keepTheAuthorizationCode() {
+        UUID id = UUID.randomUUID();
+        journalService.findOrRecordRequest(request(id), "issuer-service");
+        journalService.recordResponse(id, TransactionStatus.AUTORISEE, null, "A1B2C3", Instant.now());
+
+        journalService.recordResponse(id, TransactionStatus.CAPTUREE, null, null, Instant.now());
+        assertEquals("A1B2C3", repository.findByTransactionId(id).orElseThrow().getAuthorizationCode());
+
+        journalService.recordResponse(id, TransactionStatus.REMBOURSEE, null, null, Instant.now());
+        assertEquals("A1B2C3", repository.findByTransactionId(id).orElseThrow().getAuthorizationCode());
+    }
 }
