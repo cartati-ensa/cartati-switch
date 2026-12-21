@@ -6,6 +6,7 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -33,28 +34,8 @@ public class AuthorizationRoutingService {
             AcquirerAuthorizationRequest request
     ) {
         if ("MOBILE_WALLET".equals(request.channel()) || request.card() == null) {
-            Instant now = Instant.now();
-
-            // CFL-39 : journaliser la demande puis le refus
-            journalService.recordRequest(request, null);
-            journalService.recordResponse(request.transactionId(),
-                    TransactionStatus.REFUSEE, "SUSPICION_FRAUDE", null, now);
-
-            return new AcquirerAuthorizationResponse(
-                    request.transactionId(),
-                    "REFUSEE",
-                    "SUSPICION_FRAUDE",
-                    "Canal MOBILE_WALLET non encore supporté par le routage BIN",
-                    null,
-                    false,
-                    null,
-                    null,
-                    request.amount(),
-                    null,
-                    null,
-                    request.currency(),
-                    now
-            );
+            return refuseWithoutIssuer(request, "SUSPICION_FRAUDE",
+                    "Canal MOBILE_WALLET non encore supporté par le routage BIN");
         }
 
         String pan = request.card().pan();
@@ -64,34 +45,12 @@ public class AuthorizationRoutingService {
         try {
             issuerService = binRoutingService.resolveIssuer(pan);
         } catch (UnknownBinException exception) {
-            Instant now = Instant.now();
-
-            // CFL-39 : journaliser la demande puis le refus (aucun émetteur pour ce BIN)
-            journalService.recordRequest(request, null);
-            journalService.recordResponse(request.transactionId(),
-                    TransactionStatus.REFUSEE, null, null, now);
-
-            return new AcquirerAuthorizationResponse(
-                    request.transactionId(),
-                    "REFUSEE",
-                    null,
-                    "Aucun émetteur configuré pour ce BIN",
-                    null,
-                    false,
-                    null,
-                    PanMasker.mask(pan),
-                    request.amount(),
-                    null,
-                    null,
-                    request.currency(),
-                    now
-            );
+            return refuseWithoutIssuer(request, null, "Aucun émetteur configuré pour ce BIN");
         }
 
         // CFL-40 : idempotence — si le transactionId est déjà dans le journal, renvoyer
         // la réponse conservée sans aucun nouvel appel à C.
-        IdempotentJournalResult journalResult =
-                journalService.findOrRecordRequest(request, issuerService);
+        IdempotentJournalResult journalResult = journalOnce(request, issuerService);
         if (journalResult.alreadyExists()) {
             return buildResponseFromEntry(journalResult.entry());
         }
@@ -115,6 +74,46 @@ public class AuthorizationRoutingService {
         IssuerAuthorizationResponse issuerResponse =
                 issuerClient.authorize(issuerService, issuerRequest);
         return relay(request.transactionId(), issuerResponse);
+    }
+
+    /**
+     * CFL-40 : journalise la demande une seule fois. Si deux demandes identiques arrivent en même temps,
+     * la contrainte d'unicité en rejette une : on relit alors l'entrée de la gagnante (déjà validée en
+     * base), donc un seul appel part vers C.
+     */
+    private IdempotentJournalResult journalOnce(AcquirerAuthorizationRequest request, String issuerService) {
+        try {
+            return journalService.findOrRecordRequest(request, issuerService);
+        } catch (DataIntegrityViolationException concurrentInsert) {
+            return journalService.findOrRecordRequest(request, issuerService);
+        }
+    }
+
+    /** CFL-39/CFL-40 : refus décidé par B sans appeler d'émetteur, journalisé une seule fois. */
+    private AcquirerAuthorizationResponse refuseWithoutIssuer(
+            AcquirerAuthorizationRequest request, String declineCode, String message) {
+        IdempotentJournalResult journalResult = journalOnce(request, null);
+        if (journalResult.alreadyExists()) {
+            return buildResponseFromEntry(journalResult.entry());
+        }
+        Instant now = Instant.now();
+        journalService.recordResponse(request.transactionId(),
+                TransactionStatus.REFUSEE, declineCode, null, now);
+        return new AcquirerAuthorizationResponse(
+                request.transactionId(),
+                TransactionStatus.REFUSEE.name(),
+                declineCode,
+                message,
+                null,
+                false,
+                null,
+                request.card() != null ? PanMasker.mask(request.card().pan()) : null,
+                request.amount(),
+                null,
+                null,
+                request.currency(),
+                now
+        );
     }
 
     /**
@@ -151,15 +150,16 @@ public class AuthorizationRoutingService {
      * Aucun appel réseau vers C.
      */
     private AcquirerAuthorizationResponse buildResponseFromEntry(TransactionJournalEntry entry) {
-        boolean pending = entry.getStatus() == TransactionStatus.EN_ATTENTE;
+        // Paiement en attente d'OTP : le doublon doit rester utilisable (même otpRequired / otpExpiresAt).
+        boolean otpPending = entry.getStatus() == TransactionStatus.EN_ATTENTE && entry.getOtpExpiresAt() != null;
         return new AcquirerAuthorizationResponse(
                 entry.getTransactionId(),
                 entry.getStatus().name(),
                 entry.getDeclineCode(),
                 null,
                 entry.getAuthorizationCode(),
-                false,
-                null,
+                otpPending,
+                otpPending ? entry.getOtpExpiresAt() : null,
                 entry.getMaskedPan(),
                 entry.getAmount(),
                 null,
@@ -178,8 +178,11 @@ public class AuthorizationRoutingService {
         Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
         TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.status());
 
-        JournalDecision decision = journalService.recordResponse(
-                transactionId, newStatus, issuerResponse.declineCode(), issuerResponse.authorizationCode(), respondedAt);
+        JournalDecision decision = issuerResponse.otpRequired()
+                ? journalService.recordResponse(transactionId, newStatus, issuerResponse.declineCode(),
+                        issuerResponse.authorizationCode(), respondedAt, issuerResponse.otpExpiresAt())
+                : journalService.recordResponse(transactionId, newStatus, issuerResponse.declineCode(),
+                        issuerResponse.authorizationCode(), respondedAt);
 
         boolean pending = decision.status() == TransactionStatus.EN_ATTENTE;
         // Si la réponse de l'émetteur a été ignorée (ex. EN_ATTENTE tardive sur décision finale conservée),

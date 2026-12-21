@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -67,6 +68,19 @@ public class TransactionJournalService {
             String authorizationCode,
             Instant respondedAt
     ) {
+        return recordResponse(transactionId, status, declineCode, authorizationCode, respondedAt, null);
+    }
+
+    /** CFL-40 : variante qui conserve l'échéance de l'OTP, pour rendre la même réponse à un doublon. */
+    @Transactional
+    public JournalDecision recordResponse(
+            UUID transactionId,
+            TransactionStatus status,
+            String declineCode,
+            String authorizationCode,
+            Instant respondedAt,
+            Instant otpExpiresAt
+    ) {
         TransactionJournalEntry entry = repository.findByTransactionIdForUpdate(transactionId)
                 .orElseThrow(() -> new IllegalStateException(
                         "Transaction absente du journal : " + transactionId));
@@ -77,7 +91,7 @@ public class TransactionJournalService {
             log.info("[transactionId={}] Réponse EN_ATTENTE tardive ignorée (statut conservé={})",
                     transactionId, entry.getStatus());
         } else {
-            entry.applyResponse(status, declineCode, authorizationCode, respondedAt);
+            entry.applyResponse(status, declineCode, authorizationCode, respondedAt, otpExpiresAt);
             log.info("[transactionId={}] Réponse journalisée : statut={}, codeRefus={}",
                     transactionId, status, declineCode);
         }
@@ -96,6 +110,9 @@ public class TransactionJournalService {
      * Si le transactionId est déjà dans le journal (doublon), retourne l'entrée existante
      * sans rien persister — l'appelant doit court-circuiter l'appel à C.
      * Sinon, crée et persiste une nouvelle entrée EN_ATTENTE (chemin nominal).
+     * Même transactionId avec un contenu différent : {@link IdempotencyConflictException} (409).
+     * Deux premières demandes simultanées : la contrainte d'unicité fait échouer la seconde
+     * ({@code DataIntegrityViolationException}) ; l'appelant rappelle alors cette méthode.
      *
      * @return l'entrée existante ou nouvellement créée, avec un flag {@code alreadyExists}
      *         pour que l'appelant sache s'il s'agit d'un doublon.
@@ -104,11 +121,27 @@ public class TransactionJournalService {
     public IdempotentJournalResult findOrRecordRequest(
             AcquirerAuthorizationRequest request, String issuerService) {
         return repository.findByTransactionId(request.transactionId())
-                .map(existing -> new IdempotentJournalResult(existing, true))
+                .map(existing -> {
+                    if (!sameContent(existing, request)) {
+                        throw new IdempotencyConflictException(request.transactionId());
+                    }
+                    return new IdempotentJournalResult(existing, true);
+                })
                 .orElseGet(() -> {
                     TransactionJournalEntry created = recordRequest(request, issuerService);
                     return new IdempotentJournalResult(created, false);
                 });
+    }
+
+    /** Compare ce que le journal conserve de la demande (jamais le PAN complet ni le CVV). */
+    private static boolean sameContent(TransactionJournalEntry existing, AcquirerAuthorizationRequest request) {
+        String pan = request.card() != null ? request.card().pan() : null;
+        String merchantId = request.merchant() != null ? request.merchant().merchantId() : null;
+        return existing.getAmount() == request.amount()
+                && Objects.equals(existing.getCurrency(), request.currency())
+                && Objects.equals(existing.getChannel(), request.channel())
+                && Objects.equals(existing.getMaskedPan(), PanMasker.mask(pan))
+                && Objects.equals(existing.getMerchantId(), merchantId);
     }
 
     /** CFL-40 : résultat de findOrRecordRequest — entrée + flag doublon. */

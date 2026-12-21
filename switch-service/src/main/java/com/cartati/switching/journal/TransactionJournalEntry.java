@@ -58,6 +58,10 @@ public class TransactionJournalEntry {
     @Column(name = "authorization_code", length = 6)
     private String authorizationCode;
 
+    /** CFL-40 : échéance de l'OTP demandé par C ; non nulle seulement pendant l'attente de l'OTP. */
+    @Column(name = "otp_expires_at")
+    private Instant otpExpiresAt;
+
     @Column(name = "requested_at", updatable = false)
     private Instant requestedAt;
 
@@ -121,12 +125,29 @@ public class TransactionJournalEntry {
             String newAuthorizationCode,
             Instant newRespondedAt
     ) {
+        applyResponse(newStatus, newDeclineCode, newAuthorizationCode, newRespondedAt, null);
+    }
+
+    public void applyResponse(
+            TransactionStatus newStatus,
+            String newDeclineCode,
+            String newAuthorizationCode,
+            Instant newRespondedAt,
+            Instant newOtpExpiresAt
+    ) {
         if (newStatus == null) {
             throw new IllegalArgumentException("status obligatoire");
         }
         this.status = newStatus;
         this.declineCode = newDeclineCode;
-        this.authorizationCode = newAuthorizationCode;
+        // Une capture ou un remboursement ne renvoie pas de code d'autorisation : on garde celui obtenu à
+        // l'autorisation, obligatoire dans le fichier de compensation (settlement-file-format.md, champ 6).
+        boolean afterAuthorization =
+                newStatus == TransactionStatus.CAPTUREE || newStatus == TransactionStatus.REMBOURSEE;
+        if (newAuthorizationCode != null || !afterAuthorization) {
+            this.authorizationCode = newAuthorizationCode;
+        }
+        this.otpExpiresAt = newStatus == TransactionStatus.EN_ATTENTE ? newOtpExpiresAt : null;
         this.respondedAt = newRespondedAt;
         this.updatedAt = Instant.now();
     }
@@ -144,6 +165,7 @@ public class TransactionJournalEntry {
     public TransactionStatus getStatus() { return status; }
     public String getDeclineCode() { return declineCode; }
     public String getAuthorizationCode() { return authorizationCode; }
+    public Instant getOtpExpiresAt() { return otpExpiresAt; }
     public Instant getRequestedAt() { return requestedAt; }
     public Instant getReceivedAt() { return receivedAt; }
     public Instant getRespondedAt() { return respondedAt; }
