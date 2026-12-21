@@ -1,5 +1,6 @@
 package com.cartati.switching.controller;
 
+import com.cartati.switching.journal.IdempotencyConflictException;
 import com.cartati.switching.routing.UnknownTransactionException;
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -25,6 +26,12 @@ public class SwitchExceptionHandler {
     @ExceptionHandler(UnknownTransactionException.class)
     ProblemDetail handleUnknownTransaction(UnknownTransactionException ex) {
         return problem(HttpStatus.NOT_FOUND, "Transaction not found", ex.getMessage(), "TRANSACTION_NOT_FOUND");
+    }
+
+    /** CFL-40 : même transactionId, contenu différent. */
+    @ExceptionHandler(IdempotencyConflictException.class)
+    ProblemDetail handleIdempotencyConflict(IdempotencyConflictException ex) {
+        return problem(HttpStatus.CONFLICT, "Idempotency conflict", ex.getMessage(), "IDEMPOTENCY_CONFLICT");
     }
 
     /** OTP mal formé, en-tête/path incohérent, UUID invalide. */

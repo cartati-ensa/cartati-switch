@@ -11,6 +11,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -225,5 +226,57 @@ class AuthorizationRoutingServiceCfl69Test {
         routingService.authorize(authorizeRequest());
 
         verify(issuerClient, times(1)).authorize(eq(ISSUER), any());
+    }
+
+    @Test
+    void authorize_duplicateWhileOtpPending_keepsOtpRequired() {
+        Instant expiresAt = Instant.parse("2026-12-14T10:20:31Z");
+        journalEntry.applyResponse(TransactionStatus.EN_ATTENTE, null, null,
+                Instant.parse("2026-12-14T10:15:31Z"), expiresAt);
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, true));
+
+        AcquirerAuthorizationResponse response = routingService.authorize(authorizeRequest());
+
+        assertEquals("EN_ATTENTE", response.status());
+        assertTrue(response.otpRequired());
+        assertEquals(expiresAt, response.otpExpiresAt());
+        verifyNoInteractions(issuerClient);
+    }
+
+    /** Deux demandes simultanées : la perdante relit l'entrée de la gagnante et n'appelle pas C. */
+    @Test
+    void authorize_concurrentDuplicate_rereadsWinnerWithoutCallingIssuer() {
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenThrow(new DataIntegrityViolationException("uk transaction_id"))
+                .thenReturn(new IdempotentJournalResult(journalEntry, true));
+
+        AcquirerAuthorizationResponse response = routingService.authorize(authorizeRequest());
+
+        assertEquals("EN_ATTENTE", response.status());
+        assertFalse(response.otpRequired());
+        verifyNoInteractions(issuerClient);
+    }
+
+    @Test
+    void authorize_unknownBinSentTwice_isRefusedTwiceAndJournaledOnce() {
+        TransactionJournalEntry refused = TransactionJournalEntry.newRequest(
+                TX_ID, 12550L, "MAD", "ECOMMERCE", "497010", "497010******7890",
+                "M-0001", "WEB-01", null,
+                Instant.parse("2026-12-14T10:15:30Z"), Instant.parse("2026-12-14T10:15:30Z"));
+        refused.applyResponse(TransactionStatus.REFUSEE, null, null, Instant.parse("2026-12-14T10:15:31Z"));
+        when(binRoutingService.resolveIssuer(any())).thenThrow(new UnknownBinException());
+        when(journalService.findOrRecordRequest(any(), isNull()))
+                .thenReturn(new IdempotentJournalResult(refused, false))
+                .thenReturn(new IdempotentJournalResult(refused, true));
+
+        assertEquals("REFUSEE", routingService.authorize(authorizeRequest()).status());
+        assertEquals("REFUSEE", routingService.authorize(authorizeRequest()).status());
+
+        verify(journalService, times(1)).recordResponse(
+                eq(TX_ID), eq(TransactionStatus.REFUSEE), isNull(), isNull(), any());
+        verifyNoInteractions(issuerClient);
     }
 }
