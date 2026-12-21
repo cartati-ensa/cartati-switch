@@ -90,4 +90,27 @@ public class TransactionJournalService {
     public Optional<TransactionJournalEntry> findByTransactionId(UUID transactionId) {
         return repository.findByTransactionId(transactionId);
     }
+
+    /**
+     * CFL-40 : idempotence sur l'autorisation.
+     * Si le transactionId est déjà dans le journal (doublon), retourne l'entrée existante
+     * sans rien persister — l'appelant doit court-circuiter l'appel à C.
+     * Sinon, crée et persiste une nouvelle entrée EN_ATTENTE (chemin nominal).
+     *
+     * @return l'entrée existante ou nouvellement créée, avec un flag {@code alreadyExists}
+     *         pour que l'appelant sache s'il s'agit d'un doublon.
+     */
+    @Transactional
+    public IdempotentJournalResult findOrRecordRequest(
+            AcquirerAuthorizationRequest request, String issuerService) {
+        return repository.findByTransactionId(request.transactionId())
+                .map(existing -> new IdempotentJournalResult(existing, true))
+                .orElseGet(() -> {
+                    TransactionJournalEntry created = recordRequest(request, issuerService);
+                    return new IdempotentJournalResult(created, false);
+                });
+    }
+
+    /** CFL-40 : résultat de findOrRecordRequest — entrée + flag doublon. */
+    public record IdempotentJournalResult(TransactionJournalEntry entry, boolean alreadyExists) {}
 }

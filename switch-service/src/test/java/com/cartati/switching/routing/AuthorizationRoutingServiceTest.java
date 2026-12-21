@@ -3,6 +3,7 @@ package com.cartati.switching.routing;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
+import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -167,5 +168,62 @@ class AuthorizationRoutingServiceCfl69Test {
         assertThrows(UnknownTransactionException.class,
                 () -> routingService.refund(TX_ID, REFUND_ID, 5000L));
         verifyNoInteractions(issuerClient);
+    }
+
+    // ── CFL-40 : idempotence authorize ────────────────────────────────────────
+
+    private AcquirerAuthorizationRequest authorizeRequest() {
+        return new AcquirerAuthorizationRequest(
+                TX_ID, 12550L, "MAD", "ECOMMERCE",
+                new AcquirerAuthorizationRequest.CardData("4970101234567890", 9, 2028, "123"),
+                new AcquirerAuthorizationRequest.MerchantData("M-0001", "Boutique", "WEB-01", "5411", "MA"),
+                Instant.parse("2026-12-14T10:15:30Z")
+        );
+    }
+
+    @Test
+    void authorize_duplicate_doesNotCallIssuer() {
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, true));
+
+        routingService.authorize(authorizeRequest());
+
+        verifyNoInteractions(issuerClient);
+    }
+
+    @Test
+    void authorize_duplicate_returnsSameStatusAsJournal() {
+        journalEntry.applyResponse(TransactionStatus.AUTORISEE, null, "A1B2C3",
+                Instant.parse("2026-12-14T10:15:31Z"));
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, true));
+
+        AcquirerAuthorizationResponse response = routingService.authorize(authorizeRequest());
+
+        assertEquals("AUTORISEE", response.status());
+        assertEquals(TX_ID, response.transactionId());
+        assertEquals("497010******7890", response.maskedPan());
+    }
+
+    @Test
+    void authorize_firstRequest_callsIssuerOnce() {
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+        IssuerAuthorizationResponse issuerResp = new IssuerAuthorizationResponse(
+                TX_ID, "AUTORISEE", null, "A1B2C3",
+                false, null, 12550L, "497010******7890", null,
+                Instant.parse("2026-12-14T10:15:31Z"));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenReturn(issuerResp);
+        when(journalService.recordResponse(any(), any(), any(), any(), any()))
+                .thenReturn(new JournalDecision(TransactionStatus.AUTORISEE, null, "A1B2C3",
+                        "497010******7890", 12550L, "MAD",
+                        Instant.parse("2026-12-14T10:15:31Z")));
+
+        routingService.authorize(authorizeRequest());
+
+        verify(issuerClient, times(1)).authorize(eq(ISSUER), any());
     }
 }

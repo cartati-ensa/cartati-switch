@@ -4,6 +4,7 @@ import com.cartati.switching.common.PanMasker;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
+import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
 import org.springframework.stereotype.Service;
 
@@ -87,9 +88,13 @@ public class AuthorizationRoutingService {
             );
         }
 
-        // CFL-39 : journaliser la demande AVANT l'appel à l'émetteur (statut EN_ATTENTE).
-        // Si l'émetteur ne répond pas, la ligne reste EN_ATTENTE (géré par CFL-41).
-        journalService.recordRequest(request, issuerService);
+        // CFL-40 : idempotence — si le transactionId est déjà dans le journal, renvoyer
+        // la réponse conservée sans aucun nouvel appel à C.
+        IdempotentJournalResult journalResult =
+                journalService.findOrRecordRequest(request, issuerService);
+        if (journalResult.alreadyExists()) {
+            return buildResponseFromEntry(journalResult.entry());
+        }
 
         IssuerAuthorizationRequest issuerRequest =
                 new IssuerAuthorizationRequest(
@@ -139,6 +144,29 @@ public class AuthorizationRoutingService {
         IssuerAuthorizationResponse issuerResponse =
                 issuerClient.getState(entry.getIssuerService(), transactionId);
         return relay(transactionId, issuerResponse);
+    }
+
+    /**
+     * CFL-40 : reconstruit une réponse A à partir d'une entrée de journal existante (doublon détecté).
+     * Aucun appel réseau vers C.
+     */
+    private AcquirerAuthorizationResponse buildResponseFromEntry(TransactionJournalEntry entry) {
+        boolean pending = entry.getStatus() == TransactionStatus.EN_ATTENTE;
+        return new AcquirerAuthorizationResponse(
+                entry.getTransactionId(),
+                entry.getStatus().name(),
+                entry.getDeclineCode(),
+                null,
+                entry.getAuthorizationCode(),
+                false,
+                null,
+                entry.getMaskedPan(),
+                entry.getAmount(),
+                null,
+                null,
+                entry.getCurrency(),
+                entry.getRespondedAt() != null ? entry.getRespondedAt() : entry.getReceivedAt()
+        );
     }
 
     /**
