@@ -1,6 +1,9 @@
 // Pipeline cartati-switch: CFL-27 (Jenkins) / CFL-28 (images) / CFL-29 (déploiement)
 pipeline {
     agent any
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '5'))   // limite l'historique sur le disque de la VM
+    }
     environment {
         REGISTRY = credentials('registry-url')   // ghcr.io
         ORG      = 'cartati-ensa'
@@ -110,6 +113,18 @@ pipeline {
                     sh 'bash /opt/cartati/deploy/deploy.sh switch "$TAG"'
                 }
             }
+        }
+    }
+    // Disque de la VM : les runs de la chaîne de contrats gardent ~2 Go chacun (dépôt Maven propre au
+    // run + clones). La preuve est déjà archivée par Jenkins : on vide l'espace de travail du run,
+    // puis les images sans étiquette et le cache de build de plus de 48 h.
+    post {
+        always {
+            sh '''
+              rm -rf "$WORKSPACE/cfl25-ci-work" "$WORKSPACE/cfl25-ci-evidence"
+              docker image prune -f || true
+              docker builder prune -f --filter until=48h || true
+            '''
         }
     }
 }
