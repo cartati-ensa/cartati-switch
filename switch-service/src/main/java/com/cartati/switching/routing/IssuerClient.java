@@ -7,10 +7,21 @@ import org.springframework.web.client.RestClient;
 @Component
 public class IssuerClient {
 
+    /** Noms de service Eureka valides : lettres, chiffres et tirets uniquement. */
+    private static final java.util.regex.Pattern SAFE_SERVICE_NAME =
+            java.util.regex.Pattern.compile("^[a-zA-Z0-9\\-]+$");
+
     private final RestClient restClient;
 
     public IssuerClient(RestClient.Builder issuerRestClientBuilder) {
         this.restClient = issuerRestClientBuilder.build();
+    }
+
+    private static String validatedServiceName(String issuerService) {
+        if (issuerService == null || !SAFE_SERVICE_NAME.matcher(issuerService).matches()) {
+            throw new IllegalArgumentException("Nom de service émetteur invalide : " + issuerService);
+        }
+        return issuerService;
     }
 
     public IssuerAuthorizationResponse authorize(
@@ -18,7 +29,7 @@ public class IssuerClient {
             IssuerAuthorizationRequest request
     ) {
         return restClient.post()
-                .uri("http://" + issuerService + "/api/v1/authorizations")
+                .uri("http://" + validatedServiceName(issuerService) + "/api/v1/authorizations")
                 .header("X-Transaction-Id", request.transactionId().toString())
                 .body(request)
                 .retrieve()
@@ -31,7 +42,7 @@ public class IssuerClient {
             java.util.UUID transactionId
     ) {
         return restClient.get()
-                .uri("http://" + issuerService + "/api/v1/authorizations/" + transactionId)
+                .uri("http://" + validatedServiceName(issuerService) + "/api/v1/authorizations/" + transactionId)
                 .header("X-Transaction-Id", transactionId.toString())
                 .retrieve()
                 .body(IssuerAuthorizationResponse.class);
@@ -44,7 +55,7 @@ public class IssuerClient {
             String otp
     ) {
         return restClient.post()
-                .uri("http://" + issuerService + "/api/v1/authorizations/" + transactionId + "/otp")
+                .uri("http://" + validatedServiceName(issuerService) + "/api/v1/authorizations/" + transactionId + "/otp")
                 .header("X-Transaction-Id", transactionId.toString())
                 .body(new OtpSubmission(otp))
                 .retrieve()
@@ -59,7 +70,7 @@ public class IssuerClient {
     ) {
         record ReversalRequest(java.util.UUID transactionId, String reason) {}
         return restClient.post()
-                .uri("http://" + issuerService + "/api/v1/reversals")
+                .uri("http://" + validatedServiceName(issuerService) + "/api/v1/reversals")
                 .header("X-Transaction-Id", transactionId.toString())
                 .body(new ReversalRequest(transactionId, reason))
                 .retrieve()
@@ -74,7 +85,7 @@ public class IssuerClient {
     ) {
         record IssuercaptureRequest(java.util.UUID transactionId, long amountCents) {}
         return restClient.post()
-                .uri("http://" + issuerService + "/api/v1/captures")
+                .uri("http://" + validatedServiceName(issuerService) + "/api/v1/captures")
                 .header("X-Transaction-Id", transactionId.toString())
                 .body(new IssuercaptureRequest(transactionId, amountCents))
                 .retrieve()
@@ -90,7 +101,7 @@ public class IssuerClient {
     ) {
         record IssuerRefundRequest(java.util.UUID operationId, java.util.UUID transactionId, long amountCents) {}
         return restClient.post()
-                .uri("http://" + issuerService + "/api/v1/refunds")
+                .uri("http://" + validatedServiceName(issuerService) + "/api/v1/refunds")
                 .header("X-Transaction-Id", transactionId.toString())
                 .body(new IssuerRefundRequest(operationId, transactionId, amountCents))
                 .retrieve()

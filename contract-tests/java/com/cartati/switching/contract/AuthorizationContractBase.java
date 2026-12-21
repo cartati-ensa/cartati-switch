@@ -14,6 +14,7 @@ import com.cartati.switching.controller.AuthorizationController;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
+import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
 import com.cartati.switching.routing.AuthorizationRoutingService;
 import com.cartati.switching.routing.BinRoutingProperties;
@@ -132,6 +133,25 @@ public abstract class AuthorizationContractBase {
                 .thenReturn(declined);
         when(issuerClient.authorize(eq(ISSUER_SERVICE), argThat(request -> routedAs(request, OTP_ID))))
                 .thenReturn(otpPending);
+
+        // CFL-40 : findOrRecordRequest remplace recordRequest dans le chemin nominal de authorize().
+        // On stub une nouvelle entrée EN_ATTENTE (alreadyExists=false) pour chaque transactionId.
+        TransactionJournalEntry approvedEntry = mock(TransactionJournalEntry.class);
+        when(approvedEntry.getTransactionId()).thenReturn(APPROVED_ID);
+        TransactionJournalEntry declinedEntry = mock(TransactionJournalEntry.class);
+        when(declinedEntry.getTransactionId()).thenReturn(DECLINED_ID);
+        TransactionJournalEntry otpEntry = mock(TransactionJournalEntry.class);
+        when(otpEntry.getTransactionId()).thenReturn(OTP_ID);
+
+        when(journalService.findOrRecordRequest(
+                argThat(r -> r != null && APPROVED_ID.equals(r.transactionId())), eq(ISSUER_SERVICE)))
+                .thenReturn(new IdempotentJournalResult(approvedEntry, false));
+        when(journalService.findOrRecordRequest(
+                argThat(r -> r != null && DECLINED_ID.equals(r.transactionId())), eq(ISSUER_SERVICE)))
+                .thenReturn(new IdempotentJournalResult(declinedEntry, false));
+        when(journalService.findOrRecordRequest(
+                argThat(r -> r != null && OTP_ID.equals(r.transactionId())), eq(ISSUER_SERVICE)))
+                .thenReturn(new IdempotentJournalResult(otpEntry, false));
 
         // CFL-48 : recordResponse renvoie désormais la décision réellement persistée (garde-fou
         // anti-rétrogradation) ; relay() bâtit la réponse A à partir de cet instantané. Le mock
@@ -264,10 +284,11 @@ public abstract class AuthorizationContractBase {
                     return;
                 }
 
-                // CFL-39 : ordre + valeurs exactes de journalisation, et unique appel émetteur.
+                // CFL-39/CFL-40 : ordre + valeurs exactes de journalisation, et unique appel émetteur.
+                // findOrRecordRequest remplace recordRequest dans le chemin nominal depuis CFL-40.
                 TransactionStatus expectedStatus = TransactionStatus.valueOf(status);
                 InOrder inOrder = inOrder(journalService, issuerClient);
-                inOrder.verify(journalService).recordRequest(
+                inOrder.verify(journalService).findOrRecordRequest(
                         argThat(request -> request != null && txId.equals(request.transactionId())),
                         eq("issuer-service"));
                 inOrder.verify(issuerClient, times(1)).authorize(

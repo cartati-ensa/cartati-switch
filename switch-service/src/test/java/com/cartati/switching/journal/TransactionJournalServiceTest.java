@@ -117,4 +117,45 @@ class TransactionJournalServiceTest {
         assertEquals(TransactionStatus.EN_ATTENTE, TransactionStatus.fromValue(null));
         assertEquals(TransactionStatus.AUTORISEE, TransactionStatus.fromValue("AUTORISEE"));
     }
+
+    // ── CFL-40 : findOrRecordRequest (idempotence) ─────────────────────────────
+
+    @Test
+    void findOrRecordRequest_firstCall_createsEntry_alreadyExistsFalse() {
+        UUID id = UUID.randomUUID();
+
+        TransactionJournalService.IdempotentJournalResult result =
+                journalService.findOrRecordRequest(request(id), "issuer-service");
+
+        assertFalse(result.alreadyExists());
+        assertEquals(id, result.entry().getTransactionId());
+        assertEquals(1L, repository.count());
+    }
+
+    @Test
+    void findOrRecordRequest_secondCall_returnsExistingEntry_noNewRow() {
+        UUID id = UUID.randomUUID();
+        journalService.findOrRecordRequest(request(id), "issuer-service");
+
+        TransactionJournalService.IdempotentJournalResult duplicate =
+                journalService.findOrRecordRequest(request(id), "issuer-service");
+
+        assertTrue(duplicate.alreadyExists());
+        assertEquals(id, duplicate.entry().getTransactionId());
+        assertEquals(1L, repository.count());
+    }
+
+    @Test
+    void findOrRecordRequest_secondCall_returnsOriginalStatus() {
+        UUID id = UUID.randomUUID();
+        journalService.findOrRecordRequest(request(id), "issuer-service");
+        journalService.recordResponse(id, TransactionStatus.AUTORISEE, null, "A1B2C3", Instant.now());
+
+        TransactionJournalService.IdempotentJournalResult duplicate =
+                journalService.findOrRecordRequest(request(id), "issuer-service");
+
+        assertTrue(duplicate.alreadyExists());
+        assertEquals(TransactionStatus.AUTORISEE, duplicate.entry().getStatus());
+        assertEquals("A1B2C3", duplicate.entry().getAuthorizationCode());
+    }
 }
