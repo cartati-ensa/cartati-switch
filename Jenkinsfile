@@ -114,6 +114,16 @@ pipeline {
                 }
             }
         }
+        // CFL-31 : même version sur k3s. Désactivé tant que la variable globale Jenkins CARTATI_K3S ne vaut
+        // pas « true » (mise en service : cartati-acquirer/deploy/k8s/README.md).
+        stage('Déploiement k3s') {
+            when { allOf { branch 'main'; environment name: 'CARTATI_K3S', value: 'true' } }
+            steps {
+                withCredentials([file(credentialsId: 'k3s-kubeconfig', variable: 'KUBECONFIG')]) {
+                    sh 'bash /opt/cartati/deploy/deploy-k8s.sh switch "$TAG"'
+                }
+            }
+        }
     }
     // Disque de la VM : les runs de la chaîne de contrats gardent ~2 Go chacun (dépôt Maven propre au
     // run + clones). La preuve est déjà archivée par Jenkins : on vide l'espace de travail du run,
