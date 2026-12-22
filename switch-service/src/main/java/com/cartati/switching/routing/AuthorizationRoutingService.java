@@ -6,27 +6,45 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import io.github.resilience4j.timelimiter.TimeLimiter;
+import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
 
 @Service
 public class AuthorizationRoutingService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthorizationRoutingService.class);
+
+    /** Nom de l'instance TimeLimiter déclarée dans application.yml (CFL-41). */
+    private static final String TIMELIMITER_INSTANCE = "issuer-authorize";
+
     private final BinRoutingService binRoutingService;
     private final IssuerClient issuerClient;
     private final TransactionJournalService journalService;
+    private final TimeLimiter timeLimiter;
+    private final ExecutorService executor;
 
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
             IssuerClient issuerClient,
-            TransactionJournalService journalService
+            TransactionJournalService journalService,
+            TimeLimiterRegistry timeLimiterRegistry
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
         this.journalService = journalService;
+        this.timeLimiter = timeLimiterRegistry.timeLimiter(TIMELIMITER_INSTANCE);
+        this.executor = Executors.newVirtualThreadPerTaskExecutor();
     }
 
 
@@ -71,8 +89,30 @@ public class AuthorizationRoutingService {
                 );
 
         // Appel réseau HORS transaction, puis enregistrement garde-fou + réponse cohérente (relay commun).
-        IssuerAuthorizationResponse issuerResponse =
-                issuerClient.authorize(issuerService, issuerRequest);
+        // CFL-41 : l'appel est enveloppé dans un TimeLimiter Resilience4j (5 s par défaut).
+        // En cas de timeout, on envoie un reversal automatique (motif TIMEOUT) et on répond ANNULEE à A.
+        IssuerAuthorizationResponse issuerResponse;
+        try {
+            Callable<IssuerAuthorizationResponse> call =
+                    () -> issuerClient.authorize(issuerService, issuerRequest);
+            issuerResponse = timeLimiter.executeFutureSupplier(
+                    () -> executor.submit(call));
+        } catch (TimeoutException timeout) {
+            log.warn("[transactionId={}] Timeout émetteur ({}) — reversal automatique envoyé",
+                    request.transactionId(), TIMELIMITER_INSTANCE);
+            return cancelAfterTimeout(request.transactionId(), issuerService,
+                    journalResult.entry());
+        } catch (Exception wrapped) {
+            // TimeLimiter enveloppe parfois TimeoutException dans une ExecutionException.
+            Throwable cause = wrapped.getCause();
+            if (cause instanceof TimeoutException) {
+                log.warn("[transactionId={}] Timeout émetteur (wrapped) — reversal automatique envoyé",
+                        request.transactionId());
+                return cancelAfterTimeout(request.transactionId(), issuerService,
+                        journalResult.entry());
+            }
+            throw wrapped instanceof RuntimeException re ? re : new RuntimeException(wrapped);
+        }
         return relay(request.transactionId(), issuerResponse);
     }
 
@@ -210,13 +250,59 @@ public class AuthorizationRoutingService {
     }
 
     /**
+     * CFL-41 : reversal automatique après timeout de l'émetteur.
+     * Envoie un reversal (motif TIMEOUT) à C, journalise ANNULEE et renvoie la réponse à A.
+     * Si le reversal lui-même échoue (réseau), on journalise quand même ANNULEE pour ne pas
+     * laisser la transaction bloquée EN_ATTENTE, et on remonte l'exception à A (503).
+     */
+    private AcquirerAuthorizationResponse cancelAfterTimeout(
+            UUID transactionId, String issuerService, TransactionJournalEntry entry) {
+        try {
+            IssuerOperationResponse reversalResponse =
+                    issuerClient.reverse(issuerService, transactionId, "TIMEOUT");
+            Instant respondedAt = reversalResponse.respondedAt() != null
+                    ? reversalResponse.respondedAt() : Instant.now();
+            TransactionStatus newStatus = TransactionStatus.fromValue(reversalResponse.transactionStatus());
+            journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+            log.info("[transactionId={}] Reversal timeout accepté par l'émetteur : statut={}",
+                    transactionId, newStatus);
+            return new AcquirerAuthorizationResponse(
+                    transactionId,
+                    newStatus.name(),
+                    null,
+                    "Banque indisponible — transaction annulée automatiquement",
+                    null, false, null,
+                    entry.getMaskedPan(),
+                    entry.getAmount(), null, null,
+                    entry.getCurrency(),
+                    respondedAt
+            );
+        } catch (Exception reversalFailed) {
+            log.error("[transactionId={}] Reversal timeout échoué : {}",
+                    transactionId, reversalFailed.getMessage());
+            Instant now = Instant.now();
+            journalService.recordResponse(transactionId, TransactionStatus.ANNULEE, null, null, now);
+            throw reversalFailed instanceof RuntimeException re ? re
+                    : new RuntimeException(reversalFailed);
+        }
+    }
+
+    /**
      * CFL-69 : annulation A→B→C.
      * Traduit le motif A→B en raison B→C, envoie le reversal à l'émetteur,
      * met à jour le journal et renvoie la réponse à A.
+     * CFL-41 : si la transaction est déjà ANNULEE (ex. reversal automatique après timeout),
+     * on renvoie la réponse conservée sans rappeler l'émetteur (double annulation évitée).
      */
     public AcquirerAuthorizationResponse cancel(UUID transactionId, String reason) {
         TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
                 .orElseThrow(() -> new UnknownTransactionException(transactionId));
+
+        // CFL-41 : court-circuit si déjà ANNULEE (double annulation : timeout puis A).
+        if (entry.getStatus() == TransactionStatus.ANNULEE) {
+            log.info("[transactionId={}] Annulation ignorée : transaction déjà ANNULEE", transactionId);
+            return buildResponseFromEntry(entry);
+        }
 
         String issuerReason = "ACQUIRER_TIMEOUT".equals(reason) ? "TIMEOUT" : "CANCELLATION";
 

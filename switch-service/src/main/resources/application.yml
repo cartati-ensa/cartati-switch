@@ -39,6 +39,16 @@ logging:
     # transactionId / correlationId sur chaque ligne (règle commune)
     level: "%5p [%X{correlationId:-}] [%X{transactionId:-}]"
 
+# CFL-41 : timeout Resilience4j sur l'appel authorize vers l'émetteur.
+# Après 5 s sans réponse, le TimeLimiter lève une TimeoutException ; le switch
+# envoie alors un reversal automatique (motif TIMEOUT) et répond ANNULEE à A.
+resilience4j:
+  timelimiter:
+    instances:
+      issuer-authorize:
+        timeout-duration: 5s
+        cancel-running-future: true
+
 # CFL-38 : table de routage BIN vers service émetteur
 cartati:
   switch:
