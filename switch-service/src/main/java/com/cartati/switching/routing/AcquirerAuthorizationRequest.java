@@ -18,7 +18,13 @@ public record AcquirerAuthorizationRequest(
             int expiryMonth,
             int expiryYear,
             String cvv
-    ) {}
+    ) {
+        /** Règle commune n° 8 : ni PAN, ni CVV dans un log, même par erreur. */
+        @Override
+        public String toString() {
+            return "CardData[redacted]";
+        }
+    }
 
     public record MerchantData(
             String merchantId,

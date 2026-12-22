@@ -110,4 +110,31 @@ class AuthorizationControllerErrorTest {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
     }
+
+    @Test
+    void issuerAmountExceededKeepsItsContractCode() throws Exception {
+        byte[] body = "{\"title\":\"Amount exceeded\",\"code\":\"AMOUNT_EXCEEDED\"}".getBytes();
+        when(routingService.capture(any(UUID.class), org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(HttpClientErrorException.create(
+                        HttpStatus.CONFLICT, "Conflict", HttpHeaders.EMPTY, body, null));
+
+        mockMvc.perform(post("/api/v1/authorizations/" + ID + "/capture")
+                        .header("X-Transaction-Id", ID)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":999900}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("AMOUNT_EXCEEDED"));
+    }
+
+    @Test
+    void authorizationWithoutMerchantReturns400BeforeAnyRouting() throws Exception {
+        mockMvc.perform(post("/api/v1/authorizations")
+                        .header("X-Transaction-Id", ID)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"transactionId\":\"" + ID + "\",\"amount\":100,\"currency\":\"MAD\","
+                                + "\"channel\":\"ECOMMERCE\",\"requestedAt\":\"2026-12-14T10:15:30Z\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        org.mockito.Mockito.verifyNoInteractions(routingService);
+    }
 }

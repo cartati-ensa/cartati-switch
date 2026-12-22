@@ -1,0 +1,47 @@
+description: |
+  A -> B : aucun emetteur pour ce BIN (999999). Refus metier 200 REFUSEE avec le code commun
+  BANQUE_INDISPONIBLE, sans appel a l'emetteur. PAN fictif Luhn-valide.
+request:
+  method: POST
+  url: /api/v1/authorizations
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "1c4a6e8b-3d5f-4b7a-9e2c-5f7d9b0a1c2e"
+  body:
+    transactionId: "1c4a6e8b-3d5f-4b7a-9e2c-5f7d9b0a1c2e"
+    amount: 12550
+    currency: "MAD"
+    channel: "ECOMMERCE"
+    card:
+      pan: "9999991234567893"
+      expiryMonth: 9
+      expiryYear: 2028
+      cvv: "123"
+    merchant:
+      merchantId: "M-0001"
+      name: "Boutique Demo CARTATI"
+      terminalId: "WEB-01"
+      mcc: "5411"
+      country: "MA"
+    requestedAt: "2026-12-14T10:15:30Z"
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "1c4a6e8b-3d5f-4b7a-9e2c-5f7d9b0a1c2e"
+    status: "REFUSEE"
+    declineCode: "BANQUE_INDISPONIBLE"
+    otpRequired: false
+    amount: 12550
+    currency: "MAD"
+    maskedPan: "999999******7893"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"
+    body:
+      - path: $.respondedAt
+        type: by_regex
+        value: "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z"

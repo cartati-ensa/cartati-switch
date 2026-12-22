@@ -1,0 +1,41 @@
+description: |
+  A -> B : montant nul. Rejet 400 application/problem+json, code VALIDATION_ERROR,
+  sans journalisation ni appel a l'emetteur.
+request:
+  method: POST
+  url: /api/v1/authorizations
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "0e2c4a6b-8d1f-4c3e-9a5b-7d9f1b3c5e7a"
+  body:
+    transactionId: "0e2c4a6b-8d1f-4c3e-9a5b-7d9f1b3c5e7a"
+    amount: 0
+    currency: "MAD"
+    channel: "ECOMMERCE"
+    card:
+      pan: "4000001234567899"
+      expiryMonth: 9
+      expiryYear: 2028
+      cvv: "123"
+    merchant:
+      merchantId: "M-0001"
+      name: "Boutique Demo CARTATI"
+      terminalId: "WEB-01"
+      mcc: "5411"
+      country: "MA"
+    requestedAt: "2026-12-14T10:15:30Z"
+response:
+  status: 400
+  headers:
+    Content-Type: application/problem+json
+  body:
+    status: 400
+    code: "VALIDATION_ERROR"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/problem\\+json.*"
+    body:
+      - path: $.code
+        type: by_regex
+        value: "VALIDATION_ERROR"

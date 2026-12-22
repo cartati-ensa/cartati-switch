@@ -53,4 +53,32 @@ class TransactionJournalLateResponseTest {
         assertEquals(TransactionStatus.AUTORISEE,
                 repository.findByTransactionId(id).orElseThrow().getStatus());
     }
+
+    /** Sinon une lecture d'état lente ferait disparaître un paiement capturé du fichier de compensation. */
+    @Test
+    void lateAuthorizationDoesNotDowngradeCaptureOrCancellation() {
+        for (TransactionStatus advanced : new TransactionStatus[] {
+                TransactionStatus.CAPTUREE, TransactionStatus.REMBOURSEE, TransactionStatus.ANNULEE}) {
+            UUID id = UUID.randomUUID();
+            journalService.recordRequest(request(id), "issuer-service");
+            journalService.recordResponse(id, TransactionStatus.AUTORISEE, null, "A1B2C3", Instant.now());
+            journalService.recordResponse(id, advanced, null, null, Instant.now());
+
+            JournalDecision late = journalService.recordResponse(
+                    id, TransactionStatus.AUTORISEE, null, "A1B2C3", Instant.now());
+
+            assertEquals(advanced, late.status());
+            assertEquals(advanced, repository.findByTransactionId(id).orElseThrow().getStatus());
+        }
+    }
+
+    /** Réponse d'autorisation perdue : la capture confirmée par l'émetteur est quand même journalisée. */
+    @Test
+    void missedAuthorizationResponseDoesNotBlockTheCapture() {
+        UUID id = UUID.randomUUID();
+        journalService.recordRequest(request(id), "issuer-service");
+
+        assertEquals(TransactionStatus.CAPTUREE,
+                journalService.recordResponse(id, TransactionStatus.CAPTUREE, null, null, Instant.now()).status());
+    }
 }

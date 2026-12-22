@@ -1,10 +1,16 @@
 openapi: 3.0.3
 info:
   title: CARTATI – Contrat A → B (Acquéreur → Switch)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Contrat entre l'équipe A (banque acquéreur, `merchant-service`) et l'équipe B (switch, `switch-service`).
     Ticket : **CFL-21**. Toute modification = PR relue par A **et** B, puis validée par l'encadrant.
+
+    ## Versions
+    - **1.1.0** (22/12/2026) : en-tête `X-Transaction-Id` indiqué sur OTP, annulation, capture et remboursement (il était
+      déjà exigé par le switch) ; règles OTP de CFL-48 officialisées ; BIN sans émetteur → `BANQUE_INDISPONIBLE`.
+      Aucun champ ajouté ni supprimé dans les corps.
+    - **1.0.0** (13/12/2026) : première version (CFL-21).
 
     ## Règles communes appliquées
     - **Montants** : entiers en **centimes** (`amount: 12550` = 125,50 MAD). `BigDecimal` dans le code, jamais `double`.
@@ -35,11 +41,11 @@ info:
     ## Paiement en ligne (OTP)
     1. A envoie l'autorisation (`channel: ECOMMERCE`).
     2. Si C exige un OTP, la réponse est `status: EN_ATTENTE`, `otpRequired: true`. C fournit l'OTP au porteur (application porteur).
-    3. A envoie `POST /api/v1/authorizations/{transactionId}/otp`. La réponse est finale : `AUTORISEE`, ou `REFUSEE` + `OTP_INVALIDE`.
+    3. A envoie `POST /api/v1/authorizations/{transactionId}/otp`. Après un 1er ou 2e code faux, la réponse reste
+       `EN_ATTENTE` ; sinon elle est finale (`AUTORISEE`, ou `REFUSEE` + `declineCode`). Voir « Règles OTP ».
     4. Sans OTP valide dans les **5 minutes**, la transaction passe `REFUSEE` + `OTP_INVALIDE`.
 
-    ## OTP — précision proposée (CFL-48, à relire A/B/C ; pas encore un accord collectif)
-    Comportement réellement implémenté, cohérent avec « 3 essais » :
+    ## Règles OTP (CFL-48, en vigueur depuis la version 1.1.0)
     - **1er/2e OTP incorrect** : `200` `EN_ATTENTE`, `otpRequired: true`, **`declineCode: null`**, `message` (essais
       restants) ; la boutique laisse ressaisir.
     - **3e OTP incorrect** ou **expiration (5 min)** : `200` `REFUSEE` + `OTP_INVALIDE`.
@@ -186,7 +192,7 @@ paths:
         - $ref: '#/components/parameters/CorrelationIdHeader'
       responses:
         '200':
-          description: Dernier état connu par le switch
+          description: État lu chez l'émetteur par le switch (état du journal si aucun émetteur n'est concerné)
           content:
             application/json:
               schema:
@@ -202,6 +208,7 @@ paths:
       description: Autorisé uniquement si la transaction est `EN_ATTENTE` avec `otpRequired = true`. 3 essais maximum.
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/TransactionIdHeader'
         - $ref: '#/components/parameters/CorrelationIdHeader'
       requestBody:
         required: true
@@ -213,7 +220,7 @@ paths:
               otp: '482913'
       responses:
         '200':
-          description: Décision finale (`AUTORISEE` ou `REFUSEE` + `OTP_INVALIDE`)
+          description: Décision finale (`AUTORISEE` ou `REFUSEE` + `declineCode`), ou `EN_ATTENTE` s'il reste des essais
           content:
             application/json:
               schema:
@@ -224,6 +231,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/InvalidState'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/authorizations/{transactionId}/cancel:
     post:
@@ -235,6 +244,7 @@ paths:
         Idempotent : annuler deux fois renvoie la même réponse.
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/TransactionIdHeader'
         - $ref: '#/components/parameters/CorrelationIdHeader'
       requestBody:
         required: true
@@ -255,6 +265,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/InvalidState'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/authorizations/{transactionId}/capture:
     post:
@@ -266,6 +278,7 @@ paths:
         Seules les transactions `CAPTUREE` entrent dans le fichier de compensation du soir.
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/TransactionIdHeader'
         - $ref: '#/components/parameters/CorrelationIdHeader'
       requestBody:
         required: true
@@ -288,6 +301,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/InvalidState'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/authorizations/{transactionId}/refunds:
     post:
@@ -299,6 +314,7 @@ paths:
         cumul ≤ montant capturé. Idempotent sur `refundId` (UUID généré par A).
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/TransactionIdHeader'
         - $ref: '#/components/parameters/CorrelationIdHeader'
       requestBody:
         required: true
@@ -322,6 +338,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/InvalidState'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
 components:
   parameters:
@@ -329,7 +347,7 @@ components:
       name: X-Transaction-Id
       in: header
       required: true
-      description: Identique à `transactionId` du corps. Recopié dans le MDC des logs.
+      description: Identique au `transactionId` du corps ou du chemin. Recopié dans le MDC des logs.
       schema:
         type: string
         format: uuid
@@ -364,7 +382,7 @@ components:
         - `PLAFOND_DEPASSE` : plafond journalier, mensuel ou de la carte virtuelle dépassé
         - `OTP_INVALIDE` : OTP faux, expiré ou nombre d'essais dépassé
         - `SUSPICION_FRAUDE` : refus par l'anti-fraude du switch, ou token/cryptogramme rejoué ou invalide
-        - `BANQUE_INDISPONIBLE` : émetteur injoignable (timeout, circuit ouvert, mode panne)
+        - `BANQUE_INDISPONIBLE` : émetteur injoignable (timeout, circuit ouvert, mode panne) ou aucun émetteur pour ce BIN
       enum:
         - SOLDE_INSUFFISANT
         - CARTE_BLOQUEE

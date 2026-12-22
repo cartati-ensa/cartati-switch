@@ -1,0 +1,28 @@
+description: |
+  A -> B (CFL-48) : OTP correct. Reponse finale 200 AUTORISEE avec authorizationCode.
+  L'OTP n'apparait jamais dans la reponse.
+request:
+  method: POST
+  url: /api/v1/authorizations/2f6d8b1a-4c3e-4a5b-9d7f-6e8c0a1b2c3d/otp
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "2f6d8b1a-4c3e-4a5b-9d7f-6e8c0a1b2c3d"
+  body:
+    otp: "482913"
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "2f6d8b1a-4c3e-4a5b-9d7f-6e8c0a1b2c3d"
+    status: "AUTORISEE"
+    otpRequired: false
+    amount: 12550
+    currency: "MAD"
+    authorizationCode: "A1B2C3"
+    maskedPan: "400000******7899"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"

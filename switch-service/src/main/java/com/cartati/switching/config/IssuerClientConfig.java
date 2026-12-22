@@ -1,5 +1,6 @@
 package com.cartati.switching.config;
 
+import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.web.client.RestClientBuilderConfigurer;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.context.annotation.Bean;
@@ -15,6 +16,14 @@ public class IssuerClientConfig {
         // On applique les HttpMessageConverters configures par Spring Boot (ObjectMapper partage :
         // JavaTimeModule + WRITE_DATES_AS_TIMESTAMPS=false) -> dates serialisees en ISO-8601 UTC,
         // conformement au contrat B -> C. @LoadBalanced et l'ordre des convertisseurs sont preserves.
-        return configurer.configure(RestClient.builder());
+        return configurer.configure(RestClient.builder())
+                // Contrat B → C : X-Correlation-Id transmis inchangé
+                .requestInterceptor((request, body, execution) -> {
+                    String correlationId = MDC.get(LoggingContextFilter.CORRELATION_ID_KEY);
+                    if (correlationId != null) {
+                        request.getHeaders().set(LoggingContextFilter.CORRELATION_ID_HEADER, correlationId);
+                    }
+                    return execution.execute(request, body);
+                });
     }
 }
