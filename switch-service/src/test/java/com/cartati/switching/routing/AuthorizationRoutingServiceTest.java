@@ -5,17 +5,21 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import io.github.resilience4j.timelimiter.TimeLimiter;
+import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -32,13 +36,19 @@ class AuthorizationRoutingServiceCfl69Test {
     @Mock private IssuerClient issuerClient;
     @Mock private TransactionJournalService journalService;
 
-    @InjectMocks
+    /** TimeLimiterRegistry avec timeout généreux (10 s) pour les tests nominaux. */
+    private TimeLimiterRegistry timeLimiterRegistry;
     private AuthorizationRoutingService routingService;
 
     private TransactionJournalEntry journalEntry;
 
     @BeforeEach
     void setUp() {
+        timeLimiterRegistry = TimeLimiterRegistry.of(
+                TimeLimiterConfig.custom().timeoutDuration(Duration.ofSeconds(10)).build());
+        routingService = new AuthorizationRoutingService(
+                binRoutingService, issuerClient, journalService, timeLimiterRegistry);
+
         journalEntry = TransactionJournalEntry.newRequest(
                 TX_ID, 12550L, "MAD", "ECOMMERCE",
                 "497010", "497010******7890",
@@ -325,5 +335,83 @@ class AuthorizationRoutingServiceCfl69Test {
                 "ECOMMERCE", "M-0001", Instant.now(), "987", "MA").toString();
         assertFalse(sent.contains("4000001234567899"));
         assertFalse(sent.contains("987"));
+    }
+
+    // ── CFL-41 : timeout émetteur + reversal automatique ─────────────────────
+
+    /** Timeout émetteur : reversal envoyé avec motif TIMEOUT, réponse ANNULEE à A. */
+    @Test
+    void authorize_timeout_sendsReversalAndReturnsAnnulee() throws Exception {
+        // TimeLimiter avec timeout très court (1 ms) pour déclencher le timeout.
+        TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
+                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(1)).build());
+        AuthorizationRoutingService svc = new AuthorizationRoutingService(
+                binRoutingService, issuerClient, journalService, shortRegistry);
+
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+        // L'appel à l'émetteur bloque suffisamment longtemps pour déclencher le timeout.
+        when(issuerClient.authorize(eq(ISSUER), any())).thenAnswer(inv -> {
+            Thread.sleep(200);
+            return null;
+        });
+        IssuerOperationResponse reversalResp = new IssuerOperationResponse(
+                TX_ID, null, "SUCCESS", null, "ANNULEE",
+                null, null, null, Instant.parse("2026-12-14T10:15:36Z"));
+        when(issuerClient.reverse(eq(ISSUER), eq(TX_ID), eq("TIMEOUT"))).thenReturn(reversalResp);
+        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any()))
+                .thenReturn(new JournalDecision(TransactionStatus.ANNULEE, null, null,
+                        "497010******7890", 12550L, "MAD", reversalResp.respondedAt()));
+
+        AcquirerAuthorizationResponse response = svc.authorize(authorizeRequest());
+
+        assertEquals("ANNULEE", response.status());
+        assertEquals(TX_ID, response.transactionId());
+        verify(issuerClient).reverse(ISSUER, TX_ID, "TIMEOUT");
+        verify(journalService).recordResponse(
+                eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any());
+    }
+
+    /** Timeout + reversal lui-même échoue : ANNULEE journalisée quand même, exception remontée. */
+    @Test
+    void authorize_timeout_reversalFails_journalsAnnuleeAndRethrows() {
+        TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
+                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(1)).build());
+        AuthorizationRoutingService svc = new AuthorizationRoutingService(
+                binRoutingService, issuerClient, journalService, shortRegistry);
+
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenAnswer(inv -> {
+            Thread.sleep(200);
+            return null;
+        });
+        when(issuerClient.reverse(eq(ISSUER), eq(TX_ID), eq("TIMEOUT")))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("réseau indisponible"));
+        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any()))
+                .thenReturn(new JournalDecision(TransactionStatus.ANNULEE, null, null,
+                        "497010******7890", 12550L, "MAD", Instant.now()));
+
+        assertThrows(org.springframework.web.client.ResourceAccessException.class,
+                () -> svc.authorize(authorizeRequest()));
+        verify(journalService).recordResponse(
+                eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any());
+    }
+
+    /** Double annulation : transaction déjà ANNULEE — pas de nouvel appel à l'émetteur. */
+    @Test
+    void cancel_alreadyAnnulee_shortCircuitsWithoutCallingIssuer() {
+        journalEntry.applyResponse(TransactionStatus.ANNULEE, null, null,
+                Instant.parse("2026-12-14T10:15:35Z"));
+        when(journalService.findByTransactionId(TX_ID)).thenReturn(Optional.of(journalEntry));
+
+        AcquirerAuthorizationResponse response = routingService.cancel(TX_ID, "CANCELLATION");
+
+        assertEquals("ANNULEE", response.status());
+        assertEquals(TX_ID, response.transactionId());
+        verifyNoInteractions(issuerClient);
+        verify(journalService, never()).recordResponse(any(), any(), any(), any(), any());
     }
 }
