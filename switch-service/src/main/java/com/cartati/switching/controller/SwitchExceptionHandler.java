@@ -1,5 +1,7 @@
 package com.cartati.switching.controller;
 
+import com.cartati.switching.admin.AdminAccessDeniedException;
+import com.cartati.switching.admin.MissingIdentityException;
 import com.cartati.switching.journal.IdempotencyConflictException;
 import com.cartati.switching.routing.NoIssuerException;
 import com.cartati.switching.routing.UnknownTransactionException;
@@ -27,6 +29,18 @@ public class SwitchExceptionHandler {
 
     private static final Pattern CONFLICT_CODE =
             Pattern.compile("\"code\"\\s*:\\s*\"(AMOUNT_EXCEEDED|IDEMPOTENCY_CONFLICT|INVALID_STATE)\"");
+
+    /** Appel sans identité Gateway (X-User-Role absent). */
+    @ExceptionHandler(MissingIdentityException.class)
+    ProblemDetail handleMissingIdentity(MissingIdentityException ex) {
+        return problem(HttpStatus.UNAUTHORIZED, "Authentification requise", ex.getMessage(), "UNAUTHENTICATED");
+    }
+
+    /** Rôle insuffisant (présent mais pas ADMIN). */
+    @ExceptionHandler(AdminAccessDeniedException.class)
+    ProblemDetail handleAdminAccessDenied(AdminAccessDeniedException ex) {
+        return problem(HttpStatus.FORBIDDEN, "Accès refusé", ex.getMessage(), "FORBIDDEN");
+    }
 
     /** transactionId absent du journal du switch. */
     @ExceptionHandler(UnknownTransactionException.class)
