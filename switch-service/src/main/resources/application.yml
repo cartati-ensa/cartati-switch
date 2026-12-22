@@ -12,6 +12,16 @@ spring:
     hibernate:
       ddl-auto: update
     open-in-view: false
+  # CFL-61 : envoi du fichier de compensation (adresses : contracts/kafka-topics.md)
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        max.request.size: 5242880
+        max.block.ms: 10000
+        request.timeout.ms: 10000
+        delivery.timeout.ms: 15000
 
 eureka:
   client:
@@ -32,6 +42,10 @@ logging:
 # CFL-38 : table de routage BIN vers service émetteur
 cartati:
   switch:
+    # CFL-61 : chaque nuit à 00:05 UTC, pour la veille
+    settlement:
+      cron: "0 5 0 * * *"
+      topic: cartati.settlement
     routing:
       bin-to-issuer:
         "400000": issuer-service

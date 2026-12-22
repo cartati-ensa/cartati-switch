@@ -29,6 +29,8 @@ CARTATI_SETTLEMENT_<issuerId>_<AAAAMMJJ>_<seq>.csv
 - `issuerId` : identifiant de l'émetteur, tel qu'utilisé dans la table de routage BIN (ex. `issuer-service`)
 - `AAAAMMJJ` : journée de compensation (UTC)
 - `seq` : numéro sur 3 chiffres (`001`). On ne l'incrémente que si le fichier est **renvoyé corrigé** : C garde le plus grand.
+  Chaque nuit, le switch revérifie les 7 derniers jours : un mouvement enregistré après l'envoi (ex. capture
+  relancée après minuit, avec la date de la veille) donne un fichier `002` **complet** pour sa journée.
 
 Exemple : `CARTATI_SETTLEMENT_issuer-service_20261214_001.csv`
 
@@ -78,7 +80,7 @@ Une transaction peut donc avoir une ligne `CAPTURE` un jour et une ou plusieurs 
 | 3 | `movementType` | `CAPTURE` / `REFUND` | oui | `CAPTURE` | Voir section 5 |
 | 4 | `transactionId` | UUID | oui | `3f6c1a52-...` | Généré par A, identique de bout en bout. **Clé de réconciliation** |
 | 5 | `refundId` | UUID | si `REFUND` | `9b8a7c6d-...` | Vide pour `CAPTURE` |
-| 6 | `authorizationCode` | 6 caractères | oui | `A1B2C3` | Code renvoyé par C à l'autorisation |
+| 6 | `authorizationCode` | 6 caractères | oui, sauf exception | `A1B2C3` | Code renvoyé par C à l'autorisation. **Vide** si le switch n'a jamais reçu cette réponse : la ligne reste valable, C rapproche par `transactionId` |
 | 7 | `bin` | 6 chiffres | oui | `497010` | Utilisé pour le routage |
 | 8 | `maskedPan` | texte | oui | `497010******7890` | |
 | 9 | `merchantId` | texte | oui | `M-0001` | Commerçant |
@@ -86,7 +88,7 @@ Une transaction peut donc avoir une ligne `CAPTURE` un jour et une ou plusieurs 
 | 11 | `amount` | entier (centimes) | oui | `12550` | Montant du mouvement, toujours > 0 |
 | 12 | `currency` | ISO 4217 | oui | `MAD` | |
 | 13 | `transactionStatus` | statut CFL-23 | oui | `CAPTUREE` | Statut de la transaction **après** ce mouvement (`CAPTUREE` ou `REMBOURSEE`) |
-| 14 | `authorizedAt` | date-heure UTC | oui | `2026-12-14T10:15:31Z` | Date de l'autorisation |
+| 14 | `authorizedAt` | date-heure UTC | oui | `2026-12-14T10:15:31Z` | Date de l'autorisation. Si le switch n'a jamais reçu la réponse : date de réception de la demande |
 | 15 | `movementAt` | date-heure UTC | oui | `2026-12-14T18:02:10Z` | Date de la capture ou du remboursement |
 
 ### Ligne `T`, fin (contrôle)

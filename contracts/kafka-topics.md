@@ -25,12 +25,28 @@ réconciliation échoue. Un seul broker suffit pour le projet, mais il n'y a pas
 
 Pour envoyer un fichier de plus de 1 Mio, le producteur doit aussi régler `max.request.size` à `5242880`.
 
+### Fichier de compensation (CFL-61)
+
+- Envoyé chaque nuit à **00:05 UTC** pour la veille, un message par émetteur, même sans mouvement.
+- En-tête Kafka **`fileName`** : le nom du fichier, avec son numéro (`..._001.csv`).
+- Renvoi sans changement : même contenu et même `fileId`. Si les mouvements ont changé : nouveau `fileId` et
+  numéro suivant ; C garde le plus grand numéro de la journée.
+- Lancer à la main, depuis le réseau interne (la Gateway n'expose pas cette route) :
+  `POST http://switch-service:8083/api/v1/admin/settlements?date=2026-12-14` (sans `date` : la veille).
+  Réponse 503 si un fichier n'est pas parti : il est conservé et repris la nuit suivante, ou en relançant.
+- Chaque nuit, les 6 journées avant la veille sont revérifiées : seuls les fichiers corrigés (numéro suivant) ou
+  jamais envoyés partent.
+- La journée en cours est acceptée pour la démo. Le fichier est alors partiel ; celui de la nuit le remplace.
+
 ## 3. Adresses
 
 | Depuis | `bootstrap-servers` |
 |---|---|
 | Un service lancé avec Maven sur le PC | `localhost:9092` |
 | Un conteneur (local ou VM) | `kafka:19092` |
+
+Le switch lit cette adresse dans la variable `KAFKA_BOOTSTRAP_SERVERS` (par défaut `localhost:9092`).
+Sur la VM, elle doit valoir `kafka:19092` dans le service `switch-service` de `/opt/cartati/docker-compose.yml`.
 
 Le port 9092 n'est publié que sur `127.0.0.1` en local. Sur la VM, aucun port n'est publié.
 
