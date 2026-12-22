@@ -254,7 +254,14 @@ public class AuthorizationRoutingService {
 
         Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
         TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
-        journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+        // CFL-61 : seule une capture acceptée est un mouvement d'argent à compenser.
+        if (isSuccess(issuerResponse)) {
+            long captured = issuerResponse.capturedAmountCents() != null
+                    ? issuerResponse.capturedAmountCents() : amountCents;
+            journalService.recordCapture(transactionId, newStatus, captured, respondedAt);
+        } else {
+            journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+        }
 
         return new AcquirerAuthorizationResponse(
                 transactionId,
@@ -284,9 +291,14 @@ public class AuthorizationRoutingService {
 
         Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
         TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
-        journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+        boolean success = isSuccess(issuerResponse);
+        // CFL-61 : montant de CE remboursement (refundedAmountCents est le cumul de tous les remboursements).
+        if (success) {
+            journalService.recordRefund(transactionId, refundId, newStatus, amountCents, respondedAt);
+        } else {
+            journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+        }
 
-        boolean success = "SUCCESS".equals(issuerResponse.result());
         return new RefundResponse(
                 transactionId,
                 refundId,
@@ -297,6 +309,10 @@ public class AuthorizationRoutingService {
                 issuerResponse.refundedAmountCents() != null ? issuerResponse.refundedAmountCents() : 0L,
                 respondedAt
         );
+    }
+
+    private static boolean isSuccess(IssuerOperationResponse issuerResponse) {
+        return "SUCCESS".equals(issuerResponse.result());
     }
 
     private static String issuerOf(TransactionJournalEntry entry) {

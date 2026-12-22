@@ -103,15 +103,29 @@ class AuthorizationRoutingServiceCfl69Test {
                 TX_ID, null, "SUCCESS", null, "CAPTUREE",
                 12550L, null, "Capture OK", Instant.parse("2026-12-14T10:15:36Z"));
         when(issuerClient.capture(eq(ISSUER), eq(TX_ID), eq(12550L))).thenReturn(issuerResp);
-        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.CAPTUREE), isNull(), isNull(), any()))
-                .thenReturn(new JournalDecision(TransactionStatus.CAPTUREE, null, null,
-                        "497010******7890", 12550L, "MAD", issuerResp.respondedAt()));
 
         AcquirerAuthorizationResponse response = routingService.capture(TX_ID, 12550L);
 
         assertEquals("CAPTUREE", response.status());
         assertEquals(12550L, response.capturedAmount());
         verify(issuerClient).capture(ISSUER, TX_ID, 12550L);
+        verify(journalService).recordCapture(
+                TX_ID, TransactionStatus.CAPTUREE, 12550L, Instant.parse("2026-12-14T10:15:36Z"));
+    }
+
+    /** CFL-61 : une capture non acceptée ne doit jamais entrer dans le fichier de compensation. */
+    @Test
+    void capture_issuerFailed_isNotAMovement() {
+        when(journalService.findByTransactionId(TX_ID)).thenReturn(Optional.of(journalEntry));
+        when(issuerClient.capture(ISSUER, TX_ID, 12550L)).thenReturn(new IssuerOperationResponse(
+                TX_ID, null, "FAILED", null, "AUTORISEE",
+                null, null, null, Instant.parse("2026-12-14T10:15:36Z")));
+
+        routingService.capture(TX_ID, 12550L);
+
+        verify(journalService).recordResponse(
+                TX_ID, TransactionStatus.AUTORISEE, null, null, Instant.parse("2026-12-14T10:15:36Z"));
+        verify(journalService, never()).recordCapture(any(), any(), anyLong(), any());
     }
 
     @Test
@@ -128,21 +142,23 @@ class AuthorizationRoutingServiceCfl69Test {
     @Test
     void refund_nominal_returnsAccepte() {
         when(journalService.findByTransactionId(TX_ID)).thenReturn(Optional.of(journalEntry));
+        // Deuxième remboursement : 5000 demandés, 12550 remboursés au total.
         IssuerOperationResponse issuerResp = new IssuerOperationResponse(
                 TX_ID, REFUND_ID, "SUCCESS", null, "REMBOURSEE",
-                null, 5000L, "Remboursement OK", Instant.parse("2026-12-14T10:15:37Z"));
+                null, 12550L, "Remboursement OK", Instant.parse("2026-12-14T10:15:37Z"));
         when(issuerClient.refund(eq(ISSUER), eq(TX_ID), eq(REFUND_ID), eq(5000L))).thenReturn(issuerResp);
-        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.REMBOURSEE), isNull(), isNull(), any()))
-                .thenReturn(new JournalDecision(TransactionStatus.REMBOURSEE, null, null,
-                        "497010******7890", 12550L, "MAD", issuerResp.respondedAt()));
 
         RefundResponse response = routingService.refund(TX_ID, REFUND_ID, 5000L);
 
         assertEquals("ACCEPTE", response.refundStatus());
         assertEquals(REFUND_ID, response.refundId());
-        assertEquals(5000L, response.refundedAmount());
+        assertEquals(5000L, response.amount());
+        assertEquals(12550L, response.refundedAmount());
         assertEquals("REMBOURSEE", response.transactionStatus());
         verify(issuerClient).refund(ISSUER, TX_ID, REFUND_ID, 5000L);
+        // CFL-61 : le mouvement porte le montant de ce remboursement, pas le cumul.
+        verify(journalService).recordRefund(TX_ID, REFUND_ID, TransactionStatus.REMBOURSEE, 5000L,
+                Instant.parse("2026-12-14T10:15:37Z"));
     }
 
     @Test
@@ -160,6 +176,7 @@ class AuthorizationRoutingServiceCfl69Test {
 
         assertEquals("REFUSE", response.refundStatus());
         assertEquals("SOLDE_INSUFFISANT", response.declineCode());
+        verify(journalService, never()).recordRefund(any(), any(), any(), anyLong(), any());
     }
 
     @Test

@@ -321,8 +321,9 @@ public abstract class AuthorizationContractBase {
                     InOrder captureOrder = inOrder(journalService, issuerClient);
                     captureOrder.verify(journalService).findByTransactionId(txId);
                     captureOrder.verify(issuerClient, times(1)).capture(eq("issuer-service"), eq(txId), eq(AMOUNT));
-                    captureOrder.verify(journalService).recordResponse(
-                            eq(txId), eq(TransactionStatus.CAPTUREE), isNull(), isNull(), eq(RESPONDED_AT));
+                    // CFL-61 : la capture acceptée est journalisée avec son montant (compensation).
+                    captureOrder.verify(journalService).recordCapture(
+                            txId, TransactionStatus.CAPTUREE, AMOUNT, RESPONDED_AT);
                     verifyNoMoreInteractions(issuerClient, journalService);
                     return;
                 }
@@ -380,8 +381,8 @@ public abstract class AuthorizationContractBase {
             } else if (REFUNDED_ID.equals(txId)) {
                 order.verify(journalService).findByTransactionId(txId);
                 order.verify(issuerClient).refund(ISSUER_SERVICE, txId, REFUND_ID, REFUND_AMOUNT);
-                order.verify(journalService).recordResponse(eq(txId), eq(TransactionStatus.CAPTUREE), isNull(),
-                        isNull(), eq(RESPONDED_AT));
+                order.verify(journalService).recordRefund(
+                        txId, REFUND_ID, TransactionStatus.CAPTUREE, REFUND_AMOUNT, RESPONDED_AT);
             } else {
                 return false;
             }
