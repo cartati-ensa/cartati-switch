@@ -1,0 +1,27 @@
+description: |
+  A -> B (CFL-69) : annulation avant capture par le commercant. Reponse 200 ANNULEE ;
+  le switch envoie un reversal a l'emetteur (contrat B -> C) avec le motif CANCELLATION.
+request:
+  method: POST
+  url: /api/v1/authorizations/4b7e9c2d-5f1a-4d6c-8b3e-0a9d8c7b6e5f/cancel
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "4b7e9c2d-5f1a-4d6c-8b3e-0a9d8c7b6e5f"
+  body:
+    reason: "MERCHANT_CANCEL"
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "4b7e9c2d-5f1a-4d6c-8b3e-0a9d8c7b6e5f"
+    status: "ANNULEE"
+    otpRequired: false
+    amount: 12550
+    currency: "MAD"
+    maskedPan: "400000******7899"
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"

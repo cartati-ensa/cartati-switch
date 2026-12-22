@@ -1,5 +1,6 @@
 package com.cartati.switching.contract;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -85,6 +86,15 @@ public abstract class AuthorizationContractBase {
     private static final UUID OTP_ID = UUID.fromString("7a1d9c3e-0b2f-4e6a-8d5c-1f2e3a4b5c6d");
     // CFL-70 : capture d'une transaction déjà autorisée (déjà présente dans le journal).
     private static final UUID CAPTURED_ID = UUID.fromString("9b8e7d6c-5a4b-4c3d-8e2f-1a0b9c8d7e6f");
+
+    // CFL-48 / CFL-69 : OTP, annulation et remboursement d'une transaction déjà présente dans le journal.
+    private static final UUID OTP_VALID_ID = UUID.fromString("2f6d8b1a-4c3e-4a5b-9d7f-6e8c0a1b2c3d");
+    private static final UUID CANCELLED_ID = UUID.fromString("4b7e9c2d-5f1a-4d6c-8b3e-0a9d8c7b6e5f");
+    private static final UUID REFUNDED_ID = UUID.fromString("6d9f1b3c-7a2e-4f8d-9c5b-1e0f2a3b4c5d");
+    private static final UUID REFUND_ID = UUID.fromString("8e1a3c5d-9b4f-4a7e-8d6c-3f2b1a0c9d8e");
+    private static final long REFUND_AMOUNT = 5000L;
+    // BIN 999999 : aucun émetteur configuré.
+    private static final UUID UNKNOWN_BIN_ID = UUID.fromString("1c4a6e8b-3d5f-4b7a-9e2c-5f7d9b0a1c2e");
 
     private static final String ISSUER_SERVICE = "issuer-service";
     // PAN fictif Luhn-valide, BIN 400000.
@@ -181,6 +191,32 @@ public abstract class AuthorizationContractBase {
         when(journalService.findByTransactionId(CAPTURED_ID)).thenReturn(Optional.of(authorized));
         when(issuerClient.capture(ISSUER_SERVICE, CAPTURED_ID, AMOUNT)).thenReturn(new IssuerOperationResponse(
                 CAPTURED_ID, null, "SUCCESS", null, "CAPTUREE", AMOUNT, null, null, RESPONDED_AT));
+
+        // CFL-48 : OTP correct relayé à l'émetteur.
+        when(journalService.findByTransactionId(OTP_VALID_ID)).thenReturn(Optional.of(authorized));
+        when(issuerClient.submitOtp(ISSUER_SERVICE, OTP_VALID_ID, "482913")).thenReturn(
+                new IssuerAuthorizationResponse(OTP_VALID_ID, "AUTORISEE", null, AUTHORIZATION_CODE, false, null,
+                        AMOUNT, MASKED_PAN, null, RESPONDED_AT));
+        when(journalService.recordResponse(
+                eq(OTP_VALID_ID), eq(TransactionStatus.AUTORISEE), isNull(), eq(AUTHORIZATION_CODE), eq(RESPONDED_AT)))
+                .thenReturn(new JournalDecision(
+                        TransactionStatus.AUTORISEE, null, AUTHORIZATION_CODE, MASKED_PAN, AMOUNT, CURRENCY, RESPONDED_AT));
+
+        // CFL-69 : annulation (motif traduit en CANCELLATION) et remboursement partiel.
+        when(journalService.findByTransactionId(CANCELLED_ID)).thenReturn(Optional.of(authorized));
+        when(issuerClient.reverse(ISSUER_SERVICE, CANCELLED_ID, "CANCELLATION")).thenReturn(
+                new IssuerOperationResponse(
+                        CANCELLED_ID, null, "SUCCESS", null, "ANNULEE", null, null, null, RESPONDED_AT));
+        when(journalService.findByTransactionId(REFUNDED_ID)).thenReturn(Optional.of(authorized));
+        when(issuerClient.refund(ISSUER_SERVICE, REFUNDED_ID, REFUND_ID, REFUND_AMOUNT)).thenReturn(
+                new IssuerOperationResponse(REFUNDED_ID, REFUND_ID, "SUCCESS", null, "CAPTUREE",
+                        AMOUNT, REFUND_AMOUNT, null, RESPONDED_AT));
+
+        // BIN inconnu : demande journalisée sans émetteur, refusée par le switch lui-même.
+        TransactionJournalEntry unknownBin = mock(TransactionJournalEntry.class);
+        when(journalService.findOrRecordRequest(
+                argThat(r -> r != null && UNKNOWN_BIN_ID.equals(r.transactionId())), isNull()))
+                .thenReturn(new IdempotentJournalResult(unknownBin, false));
     }
 
     /**
@@ -237,13 +273,20 @@ public abstract class AuthorizationContractBase {
                 int statusCode = result.getResponse().getStatus();
                 String body = result.getResponse().getContentAsString(StandardCharsets.UTF_8);
 
-                // On ne juge que les réponses métier 200 routées de ce lot ; on ne généralise pas
-                // l'absence d'appel émetteur aux rejets techniques (aucun scénario non-200 ici).
+                // Rejet de validation : rien n'est journalisé ni envoyé à l'émetteur.
+                if (statusCode == 400) {
+                    verifyNoMoreInteractions(issuerClient, journalService);
+                    return;
+                }
+                // Au-delà, on ne juge que les réponses métier 200.
                 if (statusCode != 200 || body == null || body.isBlank()) {
                     return;
                 }
 
                 UUID txId = UUID.fromString((String) JsonPath.read(body, "$.transactionId"));
+                if (verifiedOperation(txId, issuerClient, journalService)) {
+                    return;
+                }
                 String status = (String) JsonPath.read(body, "$.status");
                 Object declineCode = readOrNull(body, "$.declineCode");
                 Object authorizationCode = readOrNull(body, "$.authorizationCode");
@@ -310,6 +353,40 @@ public abstract class AuthorizationContractBase {
                 // Aucune interaction supplémentaire non vérifiée sur l'émetteur ni le journal.
                 verifyNoMoreInteractions(issuerClient, journalService);
             };
+        }
+
+        /**
+         * OTP, annulation, remboursement et BIN inconnu : appels exacts attendus (ordre, valeurs, aucun appel
+         * en plus). Renvoie {@code false} pour les autres scénarios, vérifiés par la suite.
+         */
+        private static boolean verifiedOperation(
+                UUID txId, IssuerClient issuerClient, TransactionJournalService journalService) {
+            InOrder order = inOrder(journalService, issuerClient);
+            if (UNKNOWN_BIN_ID.equals(txId)) {
+                order.verify(journalService).findOrRecordRequest(
+                        argThat(request -> request != null && txId.equals(request.transactionId())), isNull());
+                order.verify(journalService).recordResponse(eq(txId), eq(TransactionStatus.REFUSEE),
+                        eq("BANQUE_INDISPONIBLE"), isNull(), any(Instant.class));
+            } else if (OTP_VALID_ID.equals(txId)) {
+                order.verify(journalService).findByTransactionId(txId);
+                order.verify(issuerClient).submitOtp(ISSUER_SERVICE, txId, "482913");
+                order.verify(journalService).recordResponse(eq(txId), eq(TransactionStatus.AUTORISEE), isNull(),
+                        eq(AUTHORIZATION_CODE), eq(RESPONDED_AT));
+            } else if (CANCELLED_ID.equals(txId)) {
+                order.verify(journalService).findByTransactionId(txId);
+                order.verify(issuerClient).reverse(ISSUER_SERVICE, txId, "CANCELLATION");
+                order.verify(journalService).recordResponse(eq(txId), eq(TransactionStatus.ANNULEE), isNull(),
+                        isNull(), eq(RESPONDED_AT));
+            } else if (REFUNDED_ID.equals(txId)) {
+                order.verify(journalService).findByTransactionId(txId);
+                order.verify(issuerClient).refund(ISSUER_SERVICE, txId, REFUND_ID, REFUND_AMOUNT);
+                order.verify(journalService).recordResponse(eq(txId), eq(TransactionStatus.CAPTUREE), isNull(),
+                        isNull(), eq(RESPONDED_AT));
+            } else {
+                return false;
+            }
+            verifyNoMoreInteractions(issuerClient, journalService);
+            return true;
         }
 
         private static Object readOrNull(String body, String path) {
