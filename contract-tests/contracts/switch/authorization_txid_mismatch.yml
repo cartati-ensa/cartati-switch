@@ -1,0 +1,41 @@
+description: |
+  A -> B : en-tete X-Transaction-Id different du transactionId du corps.
+  Rejet 400 application/problem+json, code VALIDATION_ERROR.
+request:
+  method: POST
+  url: /api/v1/authorizations
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "3a5c7e9b-1d2f-4e6a-8c4b-9f0d2b4a6c8e"
+  body:
+    transactionId: "5b7d9f1a-2c4e-4a6b-9d8f-0c1e3a5b7d9f"
+    amount: 12550
+    currency: "MAD"
+    channel: "ECOMMERCE"
+    card:
+      pan: "4000001234567899"
+      expiryMonth: 9
+      expiryYear: 2028
+      cvv: "123"
+    merchant:
+      merchantId: "M-0001"
+      name: "Boutique Demo CARTATI"
+      terminalId: "WEB-01"
+      mcc: "5411"
+      country: "MA"
+    requestedAt: "2026-12-14T10:15:30Z"
+response:
+  status: 400
+  headers:
+    Content-Type: application/problem+json
+  body:
+    status: 400
+    code: "VALIDATION_ERROR"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/problem\\+json.*"
+    body:
+      - path: $.code
+        type: by_regex
+        value: "VALIDATION_ERROR"

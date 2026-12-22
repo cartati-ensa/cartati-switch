@@ -45,7 +45,7 @@ public class AuthorizationRoutingService {
         try {
             issuerService = binRoutingService.resolveIssuer(pan);
         } catch (UnknownBinException exception) {
-            return refuseWithoutIssuer(request, null, "Aucun émetteur configuré pour ce BIN");
+            return refuseWithoutIssuer(request, "BANQUE_INDISPONIBLE", "Aucun émetteur configuré pour ce BIN");
         }
 
         // CFL-40 : idempotence — si le transactionId est déjà dans le journal, renvoyer

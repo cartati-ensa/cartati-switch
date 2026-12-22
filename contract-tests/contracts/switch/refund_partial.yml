@@ -1,0 +1,28 @@
+description: |
+  A -> B (CFL-69) : remboursement partiel. Reponse 200 RefundResponse : refundStatus ACCEPTE,
+  la transaction reste CAPTUREE, refundedAmount = cumul rembourse.
+request:
+  method: POST
+  url: /api/v1/authorizations/6d9f1b3c-7a2e-4f8d-9c5b-1e0f2a3b4c5d/refunds
+  headers:
+    Content-Type: application/json
+    X-Transaction-Id: "6d9f1b3c-7a2e-4f8d-9c5b-1e0f2a3b4c5d"
+  body:
+    refundId: "8e1a3c5d-9b4f-4a7e-8d6c-3f2b1a0c9d8e"
+    amount: 5000
+response:
+  status: 200
+  headers:
+    Content-Type: application/json
+  body:
+    transactionId: "6d9f1b3c-7a2e-4f8d-9c5b-1e0f2a3b4c5d"
+    refundId: "8e1a3c5d-9b4f-4a7e-8d6c-3f2b1a0c9d8e"
+    refundStatus: "ACCEPTE"
+    amount: 5000
+    transactionStatus: "CAPTUREE"
+    refundedAmount: 5000
+    respondedAt: "2026-12-14T10:15:31Z"
+  matchers:
+    headers:
+      - key: Content-Type
+        regex: "application/json.*"

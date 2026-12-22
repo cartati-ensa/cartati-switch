@@ -15,10 +15,10 @@ transaction présente d'un seul côté, montant différent, statut différent.
 
 | Sujet | Décision | Statut |
 |---|---|---|
-| Format | **Fichier CSV** (texte, lisible, facile à comparer) | Proposé |
-| Transport | **Kafka** (choix de l'équipe), topic **`cartati.settlement`** : un message par fichier, clé = `issuerId`, valeur = le contenu CSV complet. Kafka conserve les messages, donc C peut relire un fichier si sa réconciliation échoue. En attendant Kafka sur l'environnement commun (CFL-30), le fichier est déposé dans un dossier partagé. | Proposé, dépend de CFL-30 |
-| Un fichier par | émetteur (`issuerId`) et par journée | Proposé |
-| Heure de génération | **00:05 UTC**, pour la journée **précédente** (de 00:00:00 à 23:59:59 UTC). On attend la fin de la journée pour n'oublier aucun mouvement. Ex. : le fichier du 14/12 est généré le 15/12 à 00:05 UTC. | Proposé |
+| Format | **Fichier CSV** (texte, lisible, facile à comparer) | Retenu (CFL-24) |
+| Transport | **Kafka** (choix de l'équipe), topic **`cartati.settlement`** : un message par fichier, clé = `issuerId`, valeur = le contenu CSV complet. Kafka conserve les messages, donc C peut relire un fichier si sa réconciliation échoue. En attendant Kafka sur l'environnement commun (CFL-30), le fichier est déposé dans un dossier partagé. | Retenu (CFL-24), mis en service avec Kafka (CFL-30) |
+| Un fichier par | émetteur (`issuerId`) et par journée | Retenu (CFL-24) |
+| Heure de génération | **00:05 UTC**, pour la journée **précédente** (de 00:00:00 à 23:59:59 UTC). On attend la fin de la journée pour n'oublier aucun mouvement. Ex. : le fichier du 14/12 est généré le 15/12 à 00:05 UTC. | Retenu (CFL-24) |
 
 ## 3. Nom du fichier
 

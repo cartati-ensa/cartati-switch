@@ -43,6 +43,10 @@ public class AuthorizationController {
             throw new IllegalArgumentException("currency, channel, merchant.merchantId and requestedAt are required");
         }
 
+        if (request.amount() <= 0) {
+            throw new IllegalArgumentException("amount must be at least 1");
+        }
+
         return authorizationRoutingService.authorize(request);
     }
 

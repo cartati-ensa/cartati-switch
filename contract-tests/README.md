@@ -8,7 +8,7 @@ du module `switch-service` (hors profil : aucune dépendance SCC ajoutée, build
 
 ## Tests de contrat fournisseur — A -> B (lot 2)
 
-Interface couverte : **A -> B**, `POST /api/v1/authorizations`, d'après le contrat OpenAPI
+Interface couverte : **A -> B**, `/api/v1/authorizations` (autorisation, OTP, annulation, capture, remboursement), d'après le contrat OpenAPI
 `contracts/acquirer-to-switch.yaml`. Outil : Spring Cloud Contract 4.1.4 (MockMvc, JUnit 5).
 
 ## Organisation
@@ -102,7 +102,7 @@ de fuite de données sensibles.
 
 ## Scénarios
 
-Les six scénarios ci-dessous découlent du **contrat OpenAPI A -> B** (défini par CFL-21) que ces
+Les scénarios ci-dessous découlent du **contrat OpenAPI A -> B** (défini par CFL-21) que ces
 tests visent à vérifier ; ils ne sont **pas** énumérés explicitement dans le ticket Jira CFL-25
 (« tests de contrat »).
 
@@ -119,35 +119,16 @@ tests visent à vérifier ; ils ne sont **pas** énumérés explicitement dans l
    Côté fournisseur, la base vérifie la lecture du journal, l'unique appel de capture à l'émetteur avec
    le montant exact et la journalisation de la réponse.
 
-### Bloqués (non implémentés — correction métier à coordonner)
+5. **Montant invalide** — `authorization_invalid_amount.yml` : 400 `VALIDATION_ERROR`, rien n'est journalisé.
+6. **Incohérence `transactionId` en-tête / corps** — `authorization_txid_mismatch.yml` : 400 `VALIDATION_ERROR`.
+7. **BIN sans émetteur** — `authorization_unknown_bin.yml` : 200 `REFUSEE` / `BANQUE_INDISPONIBLE`, aucun appel émetteur.
+8. **OTP correct (CFL-48)** — `otp_valid.yml` : 200 `AUTORISEE`, OTP jamais renvoyé.
+9. **Annulation (CFL-69)** — `cancel_cancelled.yml` : 200 `ANNULEE`, reversal envoyé avec `CANCELLATION`.
+10. **Remboursement partiel (CFL-69)** — `refund_partial.yml` : 200 `ACCEPTE`, transaction toujours `CAPTUREE`.
 
-Ces scénarios figurent au contrat OpenAPI A -> B mais ne peuvent pas aboutir contre le code actuel
-du switch. Ils ne sont **pas** écrits en contrat afin de ne pas introduire de test rouge ni masquer
-l'écart par un mock. Ils relèvent de tickets métier distincts, à coordonner, et ne doivent pas
-anticiper CFL-40/41/45.
-
-4. **Montant invalide -> 400.** `AuthorizationController` n'annote pas le corps avec `@Valid`,
-   les DTO ne portent aucune contrainte, et aucun `@ControllerAdvice` ne produit de
-   `application/problem+json`. Un montant invalide n'est donc pas rejeté en 400 par la couche web.
-   Constat complémentaire : `TransactionJournalEntry` **rejette déjà** les montants non positifs
-   au moment de la persistance (validation d'entité), mais cette protection n'a **pas** de
-   traduction HTTP conforme (400 + `code=VALIDATION_ERROR`) établie côté contrôleur ; le
-   comportement HTTP d'un montant invalide n'est donc pas défini par un test exécuté.
-   *Requis pour débloquer* : `@Valid` + contraintes de validation + gestionnaire global
-   `problem+json`.
-
-5. **Incohérence `transactionId` (en-tête vs corps) -> 400.** Le contrôleur lève bien une
-   `IllegalArgumentException` en cas de mismatch, mais sans gestionnaire d'exceptions cette
-   exception n'est pas traduite en 400 `problem+json`. Le comportement HTTP effectif n'a pas été
-   établi par un test exécuté dans ce lot. *Requis pour débloquer* : gestionnaire global mappant
-   le mismatch vers 400 `problem+json`.
-
-6. **BIN inconnu -> refus avec code conforme.** Pour un BIN non routé, le switch renvoie
-   200 `REFUSEE` mais avec `declineCode = null` (refus sans code). Le contrat A -> B attend un
-   refus explicite avec un `declineCode` conforme à l'énumération. Un contrat correct exigerait un
-   `declineCode` non nul ; il échouerait contre le code actuel. Le scénario est donc **bloqué** et
-   documenté ici plutôt que verrouillé sur le comportement actuel. *Requis pour débloquer* :
-   attribuer un `declineCode` conforme au refus pour BIN inconnu.
+Côté B -> C, la forme des demandes d'annulation, de capture et de remboursement est vérifiée par
+`IssuerClientOperationsTest` (test ordinaire, sans stubs). Pour les rejouer contre les vrais stubs de C, il faudra
+avancer `CFL25_C_REF` dans le Jenkinsfile après la fusion des contrats `reversal_*` côté émetteur.
 
 ---
 
