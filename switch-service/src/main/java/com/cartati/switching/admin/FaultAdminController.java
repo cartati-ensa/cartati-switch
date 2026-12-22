@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.*;
  * CFL-43 : endpoint admin « mode panne » pour l'encadrant.
  *
  * <pre>
+ *   GET    /api/v1/admin/failure-mode                     → mode actif, null si aucun
  *   PUT    /api/v1/admin/failure-mode?mode=BANQUE_LENTE   → active le mode
  *   DELETE /api/v1/admin/failure-mode                     → désactive (retour nominal)
  * </pre>
@@ -25,6 +26,16 @@ public class FaultAdminController {
 
     public FaultAdminController(FaultModeHolder faultModeHolder) {
         this.faultModeHolder = faultModeHolder;
+    }
+
+    /** Mode actif ; {@code null} quand tout fonctionne. */
+    public record FaultState(FaultMode mode) {
+    }
+
+    @GetMapping
+    public FaultState current(@RequestHeader(value = USER_ROLE_HEADER, required = false) String role) {
+        requireAdmin(role);
+        return new FaultState(faultModeHolder.get());
     }
 
     @PutMapping

@@ -12,11 +12,13 @@ import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.ResourceAccessException;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -30,6 +32,12 @@ public class AuthorizationRoutingService {
 
     /** Nom de l'instance TimeLimiter déclarée dans application.yml (CFL-41). */
     private static final String TIMELIMITER_INSTANCE = "issuer-authorize";
+
+    /** Contrat A→B : raison donnée à A quand la banque n'a pas répondu à temps. */
+    private static final String NO_ANSWER_CODE = "BANQUE_INDISPONIBLE";
+
+    /** CFL-43 : retard simulé, plus long que le TimeLimiter (5 s). */
+    private static final long SLOW_BANK_DELAY_MS = 8_000;
 
     private final BinRoutingService binRoutingService;
     private final IssuerClient issuerClient;
@@ -94,9 +102,6 @@ public class AuthorizationRoutingService {
                         request.merchant().country()
                 );
 
-        // CFL-43 : application du mode panne avant l'appel émetteur.
-        applyFaultMode(request.transactionId(), issuerService, journalResult.entry());
-
         // Appel réseau HORS transaction, puis enregistrement garde-fou + réponse cohérente (relay commun).
         // CFL-41 : l'appel est enveloppé dans un TimeLimiter Resilience4j (5 s par défaut).
         // En cas de timeout, on envoie un reversal automatique (motif TIMEOUT) et on répond ANNULEE à A.
@@ -125,52 +130,53 @@ public class AuthorizationRoutingService {
     }
 
     /**
-     * CFL-43 : construit le Callable vers l'émetteur, en doublant l'appel si MESSAGE_DUPLIQUE est actif.
+     * CFL-43 : l'appel à l'émetteur, avec la panne choisie par l'encadrant. Tout se passe DANS l'appel
+     * surveillé par le TimeLimiter : une panne suit donc exactement le même chemin qu'une vraie.
+     * <ul>
+     *   <li>BANQUE_LENTE : la banque traite la demande mais répond trop tard → timeout, puis reversal ;</li>
+     *   <li>REPONSE_PERDUE : la banque a traité la demande, sa réponse n'arrive jamais → reversal aussi ;</li>
+     *   <li>BANQUE_INDISPONIBLE : connexion impossible, rien n'est parti → 503 ;</li>
+     *   <li>MESSAGE_DUPLIQUE : la même demande part deux fois, la banque ne doit réserver qu'une fois.</li>
+     * </ul>
      */
     private Callable<IssuerAuthorizationResponse> buildIssuerCall(
             String issuerService, IssuerAuthorizationRequest issuerRequest) {
-        if (faultModeHolder.get() == FaultMode.MESSAGE_DUPLIQUE) {
-            return () -> {
-                issuerClient.authorize(issuerService, issuerRequest); // premier appel ignoré
-                return issuerClient.authorize(issuerService, issuerRequest);
-            };
+        FaultMode mode = faultModeHolder.get();
+        if (mode == null) {
+            return withLogContext(() -> issuerClient.authorize(issuerService, issuerRequest));
         }
-        return () -> issuerClient.authorize(issuerService, issuerRequest);
+        log.warn("[transactionId={}] Mode panne actif : {}", issuerRequest.transactionId(), mode);
+        return withLogContext(() -> {
+            if (mode == FaultMode.BANQUE_INDISPONIBLE) {
+                throw new ResourceAccessException("Banque indisponible (mode panne)");
+            }
+            IssuerAuthorizationResponse response = issuerClient.authorize(issuerService, issuerRequest);
+            switch (mode) {
+                case BANQUE_LENTE -> Thread.sleep(SLOW_BANK_DELAY_MS);
+                case REPONSE_PERDUE -> throw new TimeoutException("Réponse perdue (mode panne)");
+                case MESSAGE_DUPLIQUE -> response = issuerClient.authorize(issuerService, issuerRequest);
+                default -> { /* BANQUE_INDISPONIBLE : déjà traité */ }
+            }
+            return response;
+        });
     }
 
     /**
-     * CFL-43 : applique le mode panne actif avant l'appel émetteur.
-     * BANQUE_LENTE        → sleep 8 s (déclenche le TimeLimiter 5 s → reversal automatique CFL-41)
-     * BANQUE_INDISPONIBLE → ResourceAccessException immédiate (→ 503 via SwitchExceptionHandler)
-     * REPONSE_PERDUE      → appel part, réponse ignorée, journalise ANNULEE, lève exception
-     * MESSAGE_DUPLIQUE    → géré dans buildIssuerCall (double appel)
+     * CFL-41 : l'appel part sur un autre thread. Sans recopier le contexte de logs, X-Correlation-Id ne serait
+     * plus transmis à C et le paiement ne se suivrait plus de A à C.
      */
-    private void applyFaultMode(UUID transactionId, String issuerService,
-                                TransactionJournalEntry entry) {
-        FaultMode mode = faultModeHolder.get();
-        if (mode == null) return;
-        log.warn("[transactionId={}] Mode panne actif : {}", transactionId, mode);
-        switch (mode) {
-            case BANQUE_LENTE -> {
-                try { Thread.sleep(8_000); } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
+    private static <T> Callable<T> withLogContext(Callable<T> call) {
+        Map<String, String> context = MDC.getCopyOfContextMap();
+        return () -> {
+            if (context != null) {
+                MDC.setContextMap(context);
             }
-            case BANQUE_INDISPONIBLE ->
-                throw new ResourceAccessException("[FAULT] Banque indisponible (mode panne)");
-            case REPONSE_PERDUE -> {
-                try { issuerClient.authorize(issuerService,
-                        new IssuerAuthorizationRequest(
-                                transactionId, entry.getMaskedPan(), 0, 0,
-                                entry.getAmount(), entry.getCurrency(),
-                                null, null, null, null, null)); }
-                catch (Exception ignored) {}
-                Instant now = Instant.now();
-                journalService.recordResponse(transactionId, TransactionStatus.ANNULEE, null, null, now);
-                throw new ResourceAccessException("[FAULT] Réponse perdue (mode panne)");
+            try {
+                return call.call();
+            } finally {
+                MDC.clear();
             }
-            default -> { /* MESSAGE_DUPLIQUE géré dans buildIssuerCall */ }
-        }
+        };
     }
 
     /**
@@ -320,13 +326,13 @@ public class AuthorizationRoutingService {
             Instant respondedAt = reversalResponse.respondedAt() != null
                     ? reversalResponse.respondedAt() : Instant.now();
             TransactionStatus newStatus = TransactionStatus.fromValue(reversalResponse.transactionStatus());
-            journalService.recordResponse(transactionId, newStatus, null, null, respondedAt);
+            journalService.recordResponse(transactionId, newStatus, NO_ANSWER_CODE, null, respondedAt);
             log.info("[transactionId={}] Reversal timeout accepté par l'émetteur : statut={}",
                     transactionId, newStatus);
             return new AcquirerAuthorizationResponse(
                     transactionId,
                     newStatus.name(),
-                    null,
+                    NO_ANSWER_CODE,
                     "Banque indisponible — transaction annulée automatiquement",
                     null, false, null,
                     entry.getMaskedPan(),
@@ -338,7 +344,7 @@ public class AuthorizationRoutingService {
             log.error("[transactionId={}] Reversal timeout échoué : {}",
                     transactionId, reversalFailed.getMessage());
             Instant now = Instant.now();
-            journalService.recordResponse(transactionId, TransactionStatus.ANNULEE, null, null, now);
+            journalService.recordResponse(transactionId, TransactionStatus.ANNULEE, NO_ANSWER_CODE, null, now);
             throw reversalFailed instanceof RuntimeException re ? re
                     : new RuntimeException(reversalFailed);
         }
