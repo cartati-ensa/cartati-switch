@@ -1,8 +1,11 @@
 package com.cartati.switching.controller;
 
 import com.cartati.switching.journal.IdempotencyConflictException;
+import com.cartati.switching.routing.NoIssuerException;
 import com.cartati.switching.routing.UnknownTransactionException;
 import java.time.Instant;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -22,10 +25,19 @@ public class SwitchExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(SwitchExceptionHandler.class);
 
+    private static final Pattern CONFLICT_CODE =
+            Pattern.compile("\"code\"\\s*:\\s*\"(AMOUNT_EXCEEDED|IDEMPOTENCY_CONFLICT|INVALID_STATE)\"");
+
     /** transactionId absent du journal du switch. */
     @ExceptionHandler(UnknownTransactionException.class)
     ProblemDetail handleUnknownTransaction(UnknownTransactionException ex) {
         return problem(HttpStatus.NOT_FOUND, "Transaction not found", ex.getMessage(), "TRANSACTION_NOT_FOUND");
+    }
+
+    /** Refusée par le switch (BIN inconnu) : ni OTP, ni capture, ni annulation, ni remboursement possibles. */
+    @ExceptionHandler(NoIssuerException.class)
+    ProblemDetail handleNoIssuer(NoIssuerException ex) {
+        return problem(HttpStatus.CONFLICT, "Invalid state", ex.getMessage(), "INVALID_STATE");
     }
 
     /** CFL-40 : même transactionId, contenu différent. */
@@ -56,7 +68,7 @@ public class SwitchExceptionHandler {
         HttpStatus effective = mapped != null ? mapped : HttpStatus.BAD_GATEWAY;
         String code = switch (status.value()) {
             case 404 -> "TRANSACTION_NOT_FOUND";
-            case 409 -> "INVALID_STATE";
+            case 409 -> conflictCode(ex);
             case 400 -> "VALIDATION_ERROR";
             default -> "UPSTREAM_ERROR";
         };
@@ -70,6 +82,15 @@ public class SwitchExceptionHandler {
         log.warn("Émetteur injoignable : {}", ex.getClass().getSimpleName());
         return problem(HttpStatus.SERVICE_UNAVAILABLE, "Issuer unavailable",
                 "L'émetteur est injoignable", "SERVICE_UNAVAILABLE");
+    }
+
+    /**
+     * Le contrat A→B distingue trois conflits. On relit seulement le code de l'émetteur, dans une liste
+     * fermée ; le reste de son corps de réponse n'est jamais relayé.
+     */
+    private static String conflictCode(HttpStatusCodeException ex) {
+        Matcher matcher = CONFLICT_CODE.matcher(ex.getResponseBodyAsString());
+        return matcher.find() ? matcher.group(1) : "INVALID_STATE";
     }
 
     private static ProblemDetail problem(HttpStatus status, String title, String detail, String code) {

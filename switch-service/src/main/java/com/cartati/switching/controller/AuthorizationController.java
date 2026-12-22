@@ -37,6 +37,12 @@ public class AuthorizationController {
             );
         }
 
+        // Champs exigés par le contrat : sans eux, le refus doit être un 400, pas une erreur 500 après journalisation
+        if (request.merchant() == null || isBlank(request.merchant().merchantId())
+                || isBlank(request.currency()) || isBlank(request.channel()) || request.requestedAt() == null) {
+            throw new IllegalArgumentException("currency, channel, merchant.merchantId and requestedAt are required");
+        }
+
         return authorizationRoutingService.authorize(request);
     }
 
@@ -99,5 +105,9 @@ public class AuthorizationController {
             throw new IllegalArgumentException("X-Transaction-Id does not match transactionId");
         }
         return authorizationRoutingService.refund(transactionId, request.refundId(), request.amount());
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }

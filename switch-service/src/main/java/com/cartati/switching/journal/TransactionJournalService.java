@@ -85,11 +85,10 @@ public class TransactionJournalService {
                 .orElseThrow(() -> new IllegalStateException(
                         "Transaction absente du journal : " + transactionId));
 
-        boolean alreadyTerminal = entry.getStatus() != TransactionStatus.EN_ATTENTE;
-        if (alreadyTerminal && status == TransactionStatus.EN_ATTENTE) {
-            // Réponse EN_ATTENTE tardive : on conserve la décision finale déjà enregistrée.
-            log.info("[transactionId={}] Réponse EN_ATTENTE tardive ignorée (statut conservé={})",
-                    transactionId, entry.getStatus());
+        if (!entry.getStatus().canMoveTo(status)) {
+            // Réponse tardive : on conserve l'état plus avancé déjà enregistré.
+            log.info("[transactionId={}] Réponse {} tardive ignorée (statut conservé={})",
+                    transactionId, status, entry.getStatus());
         } else {
             entry.applyResponse(status, declineCode, authorizationCode, respondedAt, otpExpiresAt);
             log.info("[transactionId={}] Réponse journalisée : statut={}, codeRefus={}",

@@ -279,4 +279,29 @@ class AuthorizationRoutingServiceCfl69Test {
                 eq(TX_ID), eq(TransactionStatus.REFUSEE), isNull(), isNull(), any());
         verifyNoInteractions(issuerClient);
     }
+
+    @Test
+    void transactionRefusedWithoutIssuer_stateIsReadable_andOperationsConflict() {
+        TransactionJournalEntry refused = TransactionJournalEntry.newRequest(
+                TX_ID, 12550L, "MAD", "ECOMMERCE", "497010", "497010******7890",
+                "M-0001", "WEB-01", null,
+                Instant.parse("2026-12-14T10:15:30Z"), Instant.parse("2026-12-14T10:15:30Z"));
+        refused.applyResponse(TransactionStatus.REFUSEE, null, null, Instant.parse("2026-12-14T10:15:31Z"));
+        when(journalService.findByTransactionId(TX_ID)).thenReturn(Optional.of(refused));
+
+        assertEquals("REFUSEE", routingService.getState(TX_ID).status());
+        assertThrows(NoIssuerException.class, () -> routingService.capture(TX_ID, 12550L));
+        verifyNoInteractions(issuerClient);
+    }
+
+    @Test
+    void requestsNeverPrintCardNumberOrCvv() {
+        AcquirerAuthorizationRequest request = authorizeRequest();
+        assertFalse(request.toString().contains(request.card().pan()));
+        assertFalse(request.toString().contains("cvv=" + request.card().cvv()));
+        String sent = new IssuerAuthorizationRequest(TX_ID, "4000001234567899", 9, 2028, 100L, "MAD",
+                "ECOMMERCE", "M-0001", Instant.now(), "987", "MA").toString();
+        assertFalse(sent.contains("4000001234567899"));
+        assertFalse(sent.contains("987"));
+    }
 }

@@ -127,7 +127,7 @@ public class AuthorizationRoutingService {
 
         // Appel réseau HORS transaction/verrou.
         IssuerAuthorizationResponse issuerResponse =
-                issuerClient.submitOtp(entry.getIssuerService(), transactionId, otp);
+                issuerClient.submitOtp(issuerOf(entry), transactionId, otp);
         return relay(transactionId, issuerResponse);
     }
 
@@ -139,6 +139,9 @@ public class AuthorizationRoutingService {
         TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
                 .orElseThrow(() -> new UnknownTransactionException(transactionId));
 
+        if (entry.getIssuerService() == null) {
+            return buildResponseFromEntry(entry); // refusée par le switch : aucun émetteur à interroger
+        }
         // Appel réseau HORS transaction/verrou.
         IssuerAuthorizationResponse issuerResponse =
                 issuerClient.getState(entry.getIssuerService(), transactionId);
@@ -218,7 +221,7 @@ public class AuthorizationRoutingService {
         String issuerReason = "ACQUIRER_TIMEOUT".equals(reason) ? "TIMEOUT" : "CANCELLATION";
 
         IssuerOperationResponse issuerResponse =
-                issuerClient.reverse(entry.getIssuerService(), transactionId, issuerReason);
+                issuerClient.reverse(issuerOf(entry), transactionId, issuerReason);
 
         Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
         TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
@@ -247,7 +250,7 @@ public class AuthorizationRoutingService {
                 .orElseThrow(() -> new UnknownTransactionException(transactionId));
 
         IssuerOperationResponse issuerResponse =
-                issuerClient.capture(entry.getIssuerService(), transactionId, amountCents);
+                issuerClient.capture(issuerOf(entry), transactionId, amountCents);
 
         Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
         TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
@@ -277,7 +280,7 @@ public class AuthorizationRoutingService {
                 .orElseThrow(() -> new UnknownTransactionException(transactionId));
 
         IssuerOperationResponse issuerResponse =
-                issuerClient.refund(entry.getIssuerService(), transactionId, refundId, amountCents);
+                issuerClient.refund(issuerOf(entry), transactionId, refundId, amountCents);
 
         Instant respondedAt = issuerResponse.respondedAt() != null ? issuerResponse.respondedAt() : Instant.now();
         TransactionStatus newStatus = TransactionStatus.fromValue(issuerResponse.transactionStatus());
@@ -294,5 +297,12 @@ public class AuthorizationRoutingService {
                 issuerResponse.refundedAmountCents() != null ? issuerResponse.refundedAmountCents() : 0L,
                 respondedAt
         );
+    }
+
+    private static String issuerOf(TransactionJournalEntry entry) {
+        if (entry.getIssuerService() == null) {
+            throw new NoIssuerException(entry.getTransactionId());
+        }
+        return entry.getIssuerService();
     }
 }
