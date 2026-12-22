@@ -1,0 +1,2 @@
+# Script exécuté dans un conteneur Linux : toujours en LF, même extrait sous Windows
+kafka/*.sh text eol=lf

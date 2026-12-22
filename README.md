@@ -9,6 +9,7 @@ Projet SOA CARTATI · Jira : clé **CFL** · board « CFL – Équipe B (Switch)
 | `switch-service/` | 8083 | Routage BIN, journal, idempotence, timeout/reversal, circuit breaker, anti-fraude, compensation |
 | `token-service/` | 8084 | Tokenisation et cryptogramme |
 | `contracts/` | — | Contrat A→B + format du fichier de compensation (propriété de B) |
+| `kafka/` | — | Création des topics et Compose de la VM (doc : `contracts/kafka-topics.md`) |
 | `contract-tests/` | — | Tests de contrat (CFL-25) |
 
 
@@ -21,7 +22,7 @@ démonstration : `cartati-acquirer/docs/demo.md`.
 ## Lancer en local
 ```bash
 cp .env.example .env          # puis remplir les mots de passe
-docker compose up -d          # Postgres
+docker compose up -d          # Postgres + Kafka
 mvn clean install
 mvn -pl <module> spring-boot:run
 ```

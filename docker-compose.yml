@@ -1,4 +1,4 @@
-# Infra locale de dev (Postgres). Les services se lancent avec Maven.
+# Infra locale de dev (Postgres, Kafka). Les services se lancent avec Maven.
 services:
   postgres:
     image: postgres:16
@@ -19,5 +19,47 @@ services:
       PGPASSWORD: ${DB_PASSWORD}
     entrypoint: ["sh", "-c", "sleep 5; psql -h postgres -U ${DB_USERNAME:-cartati} -d cartati_switch -c \"CREATE DATABASE cartati_token\" || true"]
 
+  # CFL-30 : broker Kafka unique en mode KRaft (sans Zookeeper).
+  # Depuis Windows/Maven : localhost:9092 · depuis un conteneur : kafka:19092
+  kafka:
+    image: apache/kafka:3.9.1
+    mem_limit: 768m
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: INTERNAL://:19092,HOST://:9092,CONTROLLER://localhost:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx384m"
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/localhost/19092"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+
+  # Crée les topics puis s'arrête (Exited (0) est normal)
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["bash", "/create-topics.sh"]
+    volumes:
+      - ./kafka/create-topics.sh:/create-topics.sh:ro
+
 volumes:
   postgres-data:
+  kafka-data:
