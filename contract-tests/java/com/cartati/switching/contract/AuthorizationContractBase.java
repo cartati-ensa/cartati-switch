@@ -24,6 +24,9 @@ import com.cartati.switching.routing.IssuerAuthorizationRequest;
 import com.cartati.switching.routing.IssuerAuthorizationResponse;
 import com.cartati.switching.routing.IssuerClient;
 import com.cartati.switching.routing.IssuerOperationResponse;
+import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
+import java.time.Duration;
 import com.jayway.jsonpath.JsonPath;
 import com.jayway.jsonpath.PathNotFoundException;
 import io.restassured.module.mockmvc.RestAssuredMockMvc;
@@ -75,6 +78,7 @@ import org.springframework.test.web.servlet.ResultMatcher;
 @Import({
         AuthorizationRoutingService.class,
         BinRoutingService.class,
+        AuthorizationContractBase.TimeLimiterTestConfig.class,
         AuthorizationContractBase.ContractResponseGuards.class
 })
 @TestPropertySource(properties = "cartati.switch.routing.bin-to-issuer.400000=issuer-service")
@@ -236,6 +240,20 @@ public abstract class AuthorizationContractBase {
                 && request.expiryMonth() == EXPIRY_MONTH
                 && request.expiryYear() == EXPIRY_YEAR
                 && REQUESTED_AT.equals(request.requestedAt());
+    }
+
+    /**
+     * CFL-41 : fournit un {@link TimeLimiterRegistry} avec un timeout très long (1 h) pour que
+     * les tests de contrat ne soient jamais interrompus par le TimeLimiter.
+     * Ce bean est injecté dans {@link AuthorizationRoutingService} à la construction du contexte.
+     */
+    @TestConfiguration
+    static class TimeLimiterTestConfig {
+        @Bean
+        TimeLimiterRegistry timeLimiterRegistry() {
+            return TimeLimiterRegistry.of(
+                    TimeLimiterConfig.custom().timeoutDuration(Duration.ofHours(1)).build());
+        }
     }
 
     /**
