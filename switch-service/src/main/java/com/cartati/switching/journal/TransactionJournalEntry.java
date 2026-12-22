@@ -71,6 +71,13 @@ public class TransactionJournalEntry {
     @Column(name = "responded_at")
     private Instant respondedAt;
 
+    /**
+     * CFL-61 : date de l'autorisation, demandée par le fichier de compensation. Contrairement à
+     * {@code respondedAt}, elle n'est pas remplacée par la date de la capture ou du remboursement.
+     */
+    @Column(name = "authorized_at")
+    private Instant authorizedAt;
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
@@ -138,6 +145,13 @@ public class TransactionJournalEntry {
         if (newStatus == null) {
             throw new IllegalArgumentException("status obligatoire");
         }
+        if (authorizedAt == null) {
+            if (status == TransactionStatus.AUTORISEE) {
+                authorizedAt = respondedAt; // paiement autorisé avant l'ajout de cette colonne
+            } else if (newStatus == TransactionStatus.AUTORISEE) {
+                authorizedAt = newRespondedAt;
+            }
+        }
         this.status = newStatus;
         this.declineCode = newDeclineCode;
         // Une capture ou un remboursement ne renvoie pas de code d'autorisation : on garde celui obtenu à
@@ -169,6 +183,7 @@ public class TransactionJournalEntry {
     public Instant getRequestedAt() { return requestedAt; }
     public Instant getReceivedAt() { return receivedAt; }
     public Instant getRespondedAt() { return respondedAt; }
+    public Instant getAuthorizedAt() { return authorizedAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Long getVersion() { return version; }
 }

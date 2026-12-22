@@ -2,6 +2,8 @@ package com.cartati.switching.journal;
 
 import com.cartati.switching.common.PanMasker;
 import com.cartati.switching.routing.AcquirerAuthorizationRequest;
+import com.cartati.switching.settlement.SettlementMovement;
+import com.cartati.switching.settlement.SettlementMovementRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -19,9 +21,14 @@ public class TransactionJournalService {
     private static final Logger log = LoggerFactory.getLogger(TransactionJournalService.class);
 
     private final TransactionJournalRepository repository;
+    private final SettlementMovementRepository movementRepository;
 
-    public TransactionJournalService(TransactionJournalRepository repository) {
+    public TransactionJournalService(
+            TransactionJournalRepository repository,
+            SettlementMovementRepository movementRepository
+    ) {
         this.repository = repository;
+        this.movementRepository = movementRepository;
     }
 
 
@@ -96,6 +103,44 @@ public class TransactionJournalService {
         }
         return new JournalDecision(entry.getStatus(), entry.getDeclineCode(), entry.getAuthorizationCode(),
                 entry.getMaskedPan(), entry.getAmount(), entry.getCurrency(), entry.getRespondedAt());
+    }
+
+
+    /**
+     * CFL-61 : capture acceptée par l'émetteur. Le statut et le mouvement à compenser sont enregistrés
+     * dans la même transaction : l'un n'existe jamais sans l'autre.
+     */
+    @Transactional
+    public JournalDecision recordCapture(
+            UUID transactionId, TransactionStatus status, long amount, Instant respondedAt) {
+        JournalDecision decision = recordResponse(transactionId, status, null, null, respondedAt);
+        saveOnce(SettlementMovement.capture(transactionId, amount, status, respondedAt));
+        return decision;
+    }
+
+    /** CFL-61 : remboursement accepté par l'émetteur (même principe que {@link #recordCapture}). */
+    @Transactional
+    public JournalDecision recordRefund(
+            UUID transactionId, UUID refundId, TransactionStatus status, long amount, Instant respondedAt) {
+        JournalDecision decision = recordResponse(transactionId, status, null, null, respondedAt);
+        saveOnce(SettlementMovement.refund(transactionId, refundId, amount, status, respondedAt));
+        return decision;
+    }
+
+    /**
+     * L'émetteur renvoie la même réponse positive à une demande répétée : on ne compte le mouvement qu'une
+     * fois. Le verrou pris par recordResponse évite que deux demandes simultanées passent ce contrôle.
+     */
+    private void saveOnce(SettlementMovement movement) {
+        if (movementRepository.existsByOperationKey(movement.getOperationKey())) {
+            log.info("[transactionId={}] Mouvement {} déjà enregistré, ignoré",
+                    movement.getTransactionId(), movement.getMovementType());
+            return;
+        }
+        movementRepository.save(movement);
+        log.info("[transactionId={}] Mouvement à compenser : type={}, montant={}, refundId={}",
+                movement.getTransactionId(), movement.getMovementType(),
+                movement.getAmount(), movement.getRefundId());
     }
 
 
