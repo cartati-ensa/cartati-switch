@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
+import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.controller.AuthorizationController;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
@@ -79,7 +80,8 @@ import org.springframework.test.web.servlet.ResultMatcher;
         AuthorizationRoutingService.class,
         BinRoutingService.class,
         AuthorizationContractBase.TimeLimiterTestConfig.class,
-        AuthorizationContractBase.ContractResponseGuards.class
+        AuthorizationContractBase.ContractResponseGuards.class,
+        FaultModeHolder.class
 })
 @TestPropertySource(properties = "cartati.switch.routing.bin-to-issuer.400000=issuer-service")
 public abstract class AuthorizationContractBase {

@@ -1,5 +1,7 @@
 package com.cartati.switching.routing;
 
+import com.cartati.switching.admin.FaultMode;
+import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.common.PanMasker;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
@@ -12,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.ResourceAccessException;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -33,18 +36,21 @@ public class AuthorizationRoutingService {
     private final TransactionJournalService journalService;
     private final TimeLimiter timeLimiter;
     private final ExecutorService executor;
+    private final FaultModeHolder faultModeHolder;
 
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
             IssuerClient issuerClient,
             TransactionJournalService journalService,
-            TimeLimiterRegistry timeLimiterRegistry
+            TimeLimiterRegistry timeLimiterRegistry,
+            FaultModeHolder faultModeHolder
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
         this.journalService = journalService;
         this.timeLimiter = timeLimiterRegistry.timeLimiter(TIMELIMITER_INSTANCE);
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
+        this.faultModeHolder = faultModeHolder;
     }
 
 
@@ -88,13 +94,15 @@ public class AuthorizationRoutingService {
                         request.merchant().country()
                 );
 
+        // CFL-43 : application du mode panne avant l'appel émetteur.
+        applyFaultMode(request.transactionId(), issuerService, journalResult.entry());
+
         // Appel réseau HORS transaction, puis enregistrement garde-fou + réponse cohérente (relay commun).
         // CFL-41 : l'appel est enveloppé dans un TimeLimiter Resilience4j (5 s par défaut).
         // En cas de timeout, on envoie un reversal automatique (motif TIMEOUT) et on répond ANNULEE à A.
         IssuerAuthorizationResponse issuerResponse;
         try {
-            Callable<IssuerAuthorizationResponse> call =
-                    () -> issuerClient.authorize(issuerService, issuerRequest);
+            Callable<IssuerAuthorizationResponse> call = buildIssuerCall(issuerService, issuerRequest);
             issuerResponse = timeLimiter.executeFutureSupplier(
                     () -> executor.submit(call));
         } catch (TimeoutException timeout) {
@@ -114,6 +122,55 @@ public class AuthorizationRoutingService {
             throw wrapped instanceof RuntimeException re ? re : new RuntimeException(wrapped);
         }
         return relay(request.transactionId(), issuerResponse);
+    }
+
+    /**
+     * CFL-43 : construit le Callable vers l'émetteur, en doublant l'appel si MESSAGE_DUPLIQUE est actif.
+     */
+    private Callable<IssuerAuthorizationResponse> buildIssuerCall(
+            String issuerService, IssuerAuthorizationRequest issuerRequest) {
+        if (faultModeHolder.get() == FaultMode.MESSAGE_DUPLIQUE) {
+            return () -> {
+                issuerClient.authorize(issuerService, issuerRequest); // premier appel ignoré
+                return issuerClient.authorize(issuerService, issuerRequest);
+            };
+        }
+        return () -> issuerClient.authorize(issuerService, issuerRequest);
+    }
+
+    /**
+     * CFL-43 : applique le mode panne actif avant l'appel émetteur.
+     * BANQUE_LENTE        → sleep 8 s (déclenche le TimeLimiter 5 s → reversal automatique CFL-41)
+     * BANQUE_INDISPONIBLE → ResourceAccessException immédiate (→ 503 via SwitchExceptionHandler)
+     * REPONSE_PERDUE      → appel part, réponse ignorée, journalise ANNULEE, lève exception
+     * MESSAGE_DUPLIQUE    → géré dans buildIssuerCall (double appel)
+     */
+    private void applyFaultMode(UUID transactionId, String issuerService,
+                                TransactionJournalEntry entry) {
+        FaultMode mode = faultModeHolder.get();
+        if (mode == null) return;
+        log.warn("[transactionId={}] Mode panne actif : {}", transactionId, mode);
+        switch (mode) {
+            case BANQUE_LENTE -> {
+                try { Thread.sleep(8_000); } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            case BANQUE_INDISPONIBLE ->
+                throw new ResourceAccessException("[FAULT] Banque indisponible (mode panne)");
+            case REPONSE_PERDUE -> {
+                try { issuerClient.authorize(issuerService,
+                        new IssuerAuthorizationRequest(
+                                transactionId, entry.getMaskedPan(), 0, 0,
+                                entry.getAmount(), entry.getCurrency(),
+                                null, null, null, null, null)); }
+                catch (Exception ignored) {}
+                Instant now = Instant.now();
+                journalService.recordResponse(transactionId, TransactionStatus.ANNULEE, null, null, now);
+                throw new ResourceAccessException("[FAULT] Réponse perdue (mode panne)");
+            }
+            default -> { /* MESSAGE_DUPLIQUE géré dans buildIssuerCall */ }
+        }
     }
 
     /**

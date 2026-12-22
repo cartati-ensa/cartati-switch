@@ -1,5 +1,6 @@
 package com.cartati.switching.routing;
 
+import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
@@ -47,7 +48,8 @@ class AuthorizationRoutingServiceCfl69Test {
         timeLimiterRegistry = TimeLimiterRegistry.of(
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofSeconds(10)).build());
         routingService = new AuthorizationRoutingService(
-                binRoutingService, issuerClient, journalService, timeLimiterRegistry);
+                binRoutingService, issuerClient, journalService, timeLimiterRegistry,
+                new FaultModeHolder());
 
         journalEntry = TransactionJournalEntry.newRequest(
                 TX_ID, 12550L, "MAD", "ECOMMERCE",
@@ -346,7 +348,8 @@ class AuthorizationRoutingServiceCfl69Test {
         TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(1)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
-                binRoutingService, issuerClient, journalService, shortRegistry);
+                binRoutingService, issuerClient, journalService, shortRegistry,
+                new FaultModeHolder());
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
@@ -379,7 +382,8 @@ class AuthorizationRoutingServiceCfl69Test {
         TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(1)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
-                binRoutingService, issuerClient, journalService, shortRegistry);
+                binRoutingService, issuerClient, journalService, shortRegistry,
+                new FaultModeHolder());
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
