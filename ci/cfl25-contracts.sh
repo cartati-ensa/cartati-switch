@@ -11,7 +11,9 @@
 #     HEAD==SHA est verifie apres checkout ; reference manquante/invalide/branche => echec, sans
 #     fallback (main/latest/cache).
 # C produit/installe ses stubs ; B consomme C puis produit/installe ses stubs ; A consomme B.
-# Depot Maven VIDE propre au run, partage par les 3 etapes ; ~/.m2 et settings.xml jamais touches.
+# Depot Maven NEUF propre au run, partage par les 3 etapes ; ~/.m2 et settings.xml jamais touches.
+# Il est pre-rempli avec les seules dependances PUBLIQUES d'un cache dedie (jamais com/cartati) : les
+# stubs testes viennent donc toujours de CE run, mais Maven ne retelecharge pas tout a chaque fois.
 # Mode LOCAL de Stub Runner (offline pour les stubs) ; Maven peut telecharger les deps publiques.
 #
 # Entrees (variables d'environnement) :
@@ -21,6 +23,8 @@
 #   CFL25_C_REF/B_REF/A_REF  SHA complets (40 hex) d'amorçage des compagnons [requis]
 #   CFL25_C_URL/B_URL/A_URL  sources des compagnons (defaut: HTTPS publics)
 #   CFL25_WORK          dossier de travail NEUF du run (defaut: EVID/work)
+#   CFL25_DEPS_CACHE    cache des dependances publiques (defaut: ~/.cache/cartati-cfl25-m2 ; "off" = sans)
+#   CFL25_DEPS_CACHE_MAX_MB  taille au-dela de laquelle le cache est vide (defaut: 1500)
 #
 # Code de sortie non nul des qu'une etape (Maven ou controle) echoue ; les XML/diagnostics
 # disponibles sont tout de meme collectes ; les etapes suivantes sont NON_EXECUTEE.
@@ -99,7 +103,52 @@ log "    NB: SHA candidat PR / strategie head vs fusion provisoire = A VALIDER a
 log "empreintes outils CI : runner=$(shasum -a 256 "$0" | awk '{print $1}')  verificateur=$(shasum -a 256 "$VERIFIER" | awk '{print $1}')"
 log "java : $(java -version 2>&1 | head -1)"
 log "mvn  : $(mvn -v 2>&1 | head -1)"
-log "RUN_REPO=$RUN_REPO (vide, propre au run ; com/cartati non copie du cache commun)"
+log "RUN_REPO=$RUN_REPO (neuf, propre au run ; com/cartati jamais repris d'un cache)"
+
+# --- Cache des dependances publiques -----------------------------------------------------------
+# Simple accelerateur : absent, vide ou en erreur, le run telecharge tout comme avant. com/cartati en
+# est exclu a la lecture ET a l'ecriture. Verrou : lectures partagees, ecriture exclusive (2 builds
+# Jenkins peuvent tourner en meme temps).
+DEPS_CACHE="${CFL25_DEPS_CACHE:-${HOME:-/tmp}/.cache/cartati-cfl25-m2}"
+DEPS_CACHE_MAX_MB="${CFL25_DEPS_CACHE_MAX_MB:-1500}"
+DEPS_LOCK="$DEPS_CACHE.lock"
+if [ "$DEPS_CACHE" != off ]; then
+  if ! is_abs "$DEPS_CACHE" || ! command -v flock >/dev/null 2>&1 || ! mkdir -p "$DEPS_CACHE" 2>/dev/null; then
+    log "cache dependances : indisponible -> telechargement complet"; DEPS_CACHE=off
+  fi
+fi
+
+copy_deps(){ # $1=source $2=destination ; tout sauf com/cartati et les telechargements inacheves
+  ( cd "$1" && tar -cf - --exclude='./com/cartati' --exclude='*.lastUpdated' --exclude='*.part' --exclude='*.lock' . ) \
+    | tar -xf - -C "$2"
+}
+
+seed_deps(){
+  [ "$DEPS_CACHE" != off ] || return 0
+  if ( flock -s -w 120 9 && copy_deps "$DEPS_CACHE" "$RUN_REPO" ) 9>"$DEPS_LOCK"; then
+    log "cache dependances : $(du -sm "$RUN_REPO" | cut -f1) Mo repris de $DEPS_CACHE"
+  else
+    log "cache dependances : lecture ECHEC -> telechargement complet"
+    rm -rf "$RUN_REPO"; mkdir -p "$RUN_REPO"
+  fi
+  # Garantie CFL-25 : aucun artefact CARTATI avant la premiere etape du run.
+  [ ! -e "$RUN_REPO/com/cartati" ] || die "com/cartati present dans le depot du run avant l'etape C"
+}
+
+save_deps(){ # appele seulement si la chaine est verte
+  [ "$DEPS_CACHE" != off ] || return 0
+  local next="$DEPS_CACHE.next"
+  if ( flock -x -w 120 9 || exit 1
+       rm -rf "$next"; mkdir -p "$next" || exit 1
+       copy_deps "$RUN_REPO" "$next" || { rm -rf "$next"; exit 1; }
+       [ "$(du -sm "$next" | cut -f1)" -le "$DEPS_CACHE_MAX_MB" ] || { rm -rf "$next"; mkdir -p "$next"; }
+       rm -rf "$DEPS_CACHE" && mv "$next" "$DEPS_CACHE" ) 9>"$DEPS_LOCK"; then
+    log "cache dependances : a jour ($(du -sm "$DEPS_CACHE" | cut -f1) Mo)"
+  else
+    log "cache dependances : ecriture ignoree (sans effet sur le resultat des contrats)"
+  fi
+}
+seed_deps
 
 STATUS_C=NON_EXECUTEE; STATUS_B=NON_EXECUTEE; STATUS_A=NON_EXECUTEE
 set_status(){ case "$1" in C) STATUS_C="$2";; B) STATUS_B="$2";; A) STATUS_A="$2";; esac; }
@@ -257,4 +306,5 @@ done
 
 log "================ BILAN : C=$STATUS_C B=$STATUS_B A=$STATUS_A ================"
 [ "$CHAIN_OK" -eq 1 ] || exit 1
+save_deps
 log "Chaine C -> B -> A VERTE."

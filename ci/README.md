@@ -50,10 +50,13 @@ Outil : Spring Cloud Contract 4.1.4.
    `C=7b1911b…`, `B=fc99b82…`, `A=a14d660…`.
    Une **référence manquante ou invalide fait échouer l'étape** — **aucun fallback** silencieux vers
    `main`, `latest`, `+`, un cache ou une autre branche.
-3. **Dépôt Maven vide propre au run** (`CFL25_WORK/m2`), partagé par les trois étapes de **ce** run.
-   `com/cartati` n'est **pas** copié du cache commun ; `~/.m2/settings.xml` et le cache habituel ne
-   sont pas touchés. Stub Runner reste en mode **LOCAL** (offline pour les stubs) ; Maven peut
-   télécharger les dépendances publiques.
+3. **Dépôt Maven neuf propre au run** (`CFL25_WORK/m2`), partagé par les trois étapes de **ce** run.
+   Il est pré-rempli avec les **dépendances publiques** d'un cache dédié (`~/.cache/cartati-cfl25-m2`),
+   mis à jour seulement après une chaîne verte. `com/cartati` en est **exclu à la lecture et à
+   l'écriture**, et le runner s'arrête si un artefact CARTATI est présent avant l'étape C : les stubs
+   testés viennent donc toujours du run. `~/.m2` n'est pas touché. Cache absent ou en erreur : tout est
+   téléchargé, comme avant (`CFL25_DEPS_CACHE=off` pour forcer ce mode). Stub Runner reste en mode
+   **LOCAL** (offline pour les stubs).
 4. Par étape, sans `skipTests` :
 
    ```
@@ -81,7 +84,7 @@ Outil : Spring Cloud Contract 4.1.4.
 - **surefire** : agrégation par **nom de classe pleinement qualifié** (pas de somme d'homonymes) ;
   lecture des éléments `<testcase>` réels — cohérence `tests` ↔ nombre de `<testcase>` (un XML
   `tests=3` sans aucun `<testcase>` est **refusé**), cohérence des `<failure>/<error>/<skipped>` avec
-  les attributs, **0 échec/erreur/ignoré**, **minima** C 10 / B 3 / B→C 6 / A→B 3, et **présence des
+  les attributs, **0 échec/erreur/ignoré**, **minima** C 10 / B 4 / B→C 6 / A→B 4, et **présence des
   méthodes requises** (`--require-case`) : un cas nouveau ne compense pas silencieusement un cas requis
   disparu.
 - **stubs** : JAR `…:stubs` présent, mappings JSON comptés et comparés aux **contrats source
