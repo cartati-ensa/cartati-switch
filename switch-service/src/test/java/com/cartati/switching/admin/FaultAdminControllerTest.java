@@ -11,7 +11,9 @@ import com.cartati.switching.controller.SwitchExceptionHandler;
 
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -120,5 +122,18 @@ class FaultAdminControllerTest {
                 .andExpect(jsonPath("$.code").value("FORBIDDEN"));
 
         verifyNoInteractions(faultModeHolder);
+    }
+
+    // ── état ──────────────────────────────────────────────────────────────────
+
+    @Test
+    void current_adminReadsTheActiveMode_othersCannot() throws Exception {
+        when(faultModeHolder.get()).thenReturn(FaultMode.REPONSE_PERDUE);
+        mockMvc.perform(get("/api/v1/admin/failure-mode").header("X-User-Role", "ADMIN"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("REPONSE_PERDUE"));
+        mockMvc.perform(get("/api/v1/admin/failure-mode")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/admin/failure-mode").header("X-User-Role", "AGENT"))
+                .andExpect(status().isForbidden());
     }
 }

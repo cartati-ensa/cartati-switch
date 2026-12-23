@@ -1,5 +1,6 @@
 package com.cartati.switching.routing;
 
+import com.cartati.switching.admin.FaultMode;
 import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
@@ -363,17 +364,18 @@ class AuthorizationRoutingServiceCfl69Test {
                 TX_ID, null, "SUCCESS", null, "ANNULEE",
                 null, null, null, Instant.parse("2026-12-14T10:15:36Z"));
         when(issuerClient.reverse(eq(ISSUER), eq(TX_ID), eq("TIMEOUT"))).thenReturn(reversalResp);
-        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any()))
+        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.ANNULEE), eq("BANQUE_INDISPONIBLE"), isNull(), any()))
                 .thenReturn(new JournalDecision(TransactionStatus.ANNULEE, null, null,
                         "497010******7890", 12550L, "MAD", reversalResp.respondedAt()));
 
         AcquirerAuthorizationResponse response = svc.authorize(authorizeRequest());
 
         assertEquals("ANNULEE", response.status());
+        assertEquals("BANQUE_INDISPONIBLE", response.declineCode());
         assertEquals(TX_ID, response.transactionId());
         verify(issuerClient).reverse(ISSUER, TX_ID, "TIMEOUT");
         verify(journalService).recordResponse(
-                eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any());
+                eq(TX_ID), eq(TransactionStatus.ANNULEE), eq("BANQUE_INDISPONIBLE"), isNull(), any());
     }
 
     /** Timeout + reversal lui-même échoue : ANNULEE journalisée quand même, exception remontée. */
@@ -394,14 +396,14 @@ class AuthorizationRoutingServiceCfl69Test {
         });
         when(issuerClient.reverse(eq(ISSUER), eq(TX_ID), eq("TIMEOUT")))
                 .thenThrow(new org.springframework.web.client.ResourceAccessException("réseau indisponible"));
-        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any()))
+        when(journalService.recordResponse(eq(TX_ID), eq(TransactionStatus.ANNULEE), eq("BANQUE_INDISPONIBLE"), isNull(), any()))
                 .thenReturn(new JournalDecision(TransactionStatus.ANNULEE, null, null,
                         "497010******7890", 12550L, "MAD", Instant.now()));
 
         assertThrows(org.springframework.web.client.ResourceAccessException.class,
                 () -> svc.authorize(authorizeRequest()));
         verify(journalService).recordResponse(
-                eq(TX_ID), eq(TransactionStatus.ANNULEE), isNull(), isNull(), any());
+                eq(TX_ID), eq(TransactionStatus.ANNULEE), eq("BANQUE_INDISPONIBLE"), isNull(), any());
     }
 
     /** Double annulation : transaction déjà ANNULEE — pas de nouvel appel à l'émetteur. */
@@ -417,5 +419,100 @@ class AuthorizationRoutingServiceCfl69Test {
         assertEquals(TX_ID, response.transactionId());
         verifyNoInteractions(issuerClient);
         verify(journalService, never()).recordResponse(any(), any(), any(), any(), any());
+    }
+
+    // ── CFL-43 : mode panne ───────────────────────────────────────────────────
+
+    private AuthorizationRoutingService serviceWithFault(FaultMode mode, Duration timeout) {
+        FaultModeHolder holder = new FaultModeHolder();
+        holder.set(mode);
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+        return new AuthorizationRoutingService(binRoutingService, issuerClient, journalService,
+                TimeLimiterRegistry.of(TimeLimiterConfig.custom().timeoutDuration(timeout).build()), holder);
+    }
+
+    private static IssuerAuthorizationResponse authorized() {
+        return new IssuerAuthorizationResponse(TX_ID, "AUTORISEE", null, "A1B2C3", false, null, 12550L,
+                "497010******7890", null, Instant.parse("2026-12-14T10:15:31Z"));
+    }
+
+    private void reversalAccepted() {
+        when(issuerClient.reverse(ISSUER, TX_ID, "TIMEOUT")).thenReturn(new IssuerOperationResponse(
+                TX_ID, null, "SUCCESS", null, "ANNULEE", null, null, null, Instant.parse("2026-12-14T10:15:36Z")));
+    }
+
+    /** La banque a bien traité la vraie demande, mais répond trop tard : l'argent est libéré. */
+    @Test
+    void slowBank_reachesTheTimeLimiter_andIsReversed() {
+        AuthorizationRoutingService svc = serviceWithFault(FaultMode.BANQUE_LENTE, Duration.ofSeconds(1));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenReturn(authorized());
+        reversalAccepted();
+
+        AcquirerAuthorizationResponse response = svc.authorize(authorizeRequest());
+
+        assertEquals("ANNULEE", response.status());
+        assertEquals("BANQUE_INDISPONIBLE", response.declineCode());
+        verify(issuerClient).authorize(eq(ISSUER), any());
+        verify(issuerClient).reverse(ISSUER, TX_ID, "TIMEOUT");
+    }
+
+    /** Même vraie demande (carte complète) que sans panne : sinon la banque la rejette et rien n'est à annuler. */
+    @Test
+    void lostAnswer_sendsTheRealRequest_thenReverses() {
+        AuthorizationRoutingService svc = serviceWithFault(FaultMode.REPONSE_PERDUE, Duration.ofSeconds(10));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenReturn(authorized());
+        reversalAccepted();
+        AcquirerAuthorizationRequest request = authorizeRequest();
+
+        AcquirerAuthorizationResponse response = svc.authorize(request);
+
+        assertEquals("ANNULEE", response.status());
+        verify(issuerClient).authorize(eq(ISSUER), argThat(sent -> request.card().pan().equals(sent.pan())));
+        verify(issuerClient).reverse(ISSUER, TX_ID, "TIMEOUT");
+    }
+
+    @Test
+    void unreachableBank_neverCallsTheIssuer() {
+        AuthorizationRoutingService svc = serviceWithFault(FaultMode.BANQUE_INDISPONIBLE, Duration.ofSeconds(10));
+
+        assertThrows(org.springframework.web.client.ResourceAccessException.class,
+                () -> svc.authorize(authorizeRequest()));
+        verifyNoInteractions(issuerClient);
+    }
+
+    @Test
+    void duplicatedMessage_reachesTheIssuerTwice_andIsNotReversed() {
+        AuthorizationRoutingService svc = serviceWithFault(FaultMode.MESSAGE_DUPLIQUE, Duration.ofSeconds(10));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenReturn(authorized());
+        when(journalService.recordResponse(any(), any(), any(), any(), any()))
+                .thenReturn(new JournalDecision(TransactionStatus.AUTORISEE, null, "A1B2C3",
+                        "497010******7890", 12550L, "MAD", Instant.parse("2026-12-14T10:15:31Z")));
+
+        assertEquals("AUTORISEE", svc.authorize(authorizeRequest()).status());
+        verify(issuerClient, times(2)).authorize(eq(ISSUER), any());
+        verify(issuerClient, never()).reverse(any(), any(), any());
+    }
+
+    /** CFL-41 : l'appel part sur un autre thread, l'identifiant de suivi doit y être aussi. */
+    @Test
+    void issuerCall_keepsTheCorrelationId() {
+        AuthorizationRoutingService svc = serviceWithFault(null, Duration.ofSeconds(10));
+        java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
+        when(issuerClient.authorize(eq(ISSUER), any())).thenAnswer(call -> {
+            seen.set(org.slf4j.MDC.get("correlationId"));
+            return authorized();
+        });
+        when(journalService.recordResponse(any(), any(), any(), any(), any()))
+                .thenReturn(new JournalDecision(TransactionStatus.AUTORISEE, null, "A1B2C3",
+                        "497010******7890", 12550L, "MAD", Instant.parse("2026-12-14T10:15:31Z")));
+        org.slf4j.MDC.put("correlationId", "suivi-123");
+        try {
+            svc.authorize(authorizeRequest());
+        } finally {
+            org.slf4j.MDC.remove("correlationId");
+        }
+        assertEquals("suivi-123", seen.get());
     }
 }
