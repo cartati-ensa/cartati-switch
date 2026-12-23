@@ -352,9 +352,9 @@ class AuthorizationRoutingServiceCfl69Test {
     /** Timeout émetteur : reversal envoyé avec motif TIMEOUT, réponse ANNULEE à A. */
     @Test
     void authorize_timeout_sendsReversalAndReturnsAnnulee() throws Exception {
-        // TimeLimiter avec timeout très court (1 ms) pour déclencher le timeout.
+        // TimeLimiter avec timeout court (100 ms), inférieur aux 200 ms de la banque simulée.
         TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
-                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(1)).build());
+                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, journalService, shortRegistry,
                 closedCircuit(), new FaultModeHolder());
@@ -389,7 +389,7 @@ class AuthorizationRoutingServiceCfl69Test {
     @Test
     void authorize_timeout_reversalFails_journalsAnnuleeAndRethrows() {
         TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
-                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(1)).build());
+                TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, journalService, shortRegistry,
                 closedCircuit(), new FaultModeHolder());
