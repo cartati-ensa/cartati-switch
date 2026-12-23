@@ -7,6 +7,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
+
 @Configuration
 public class IssuerClientConfig {
 
@@ -23,7 +25,13 @@ public class IssuerClientConfig {
                     if (correlationId != null) {
                         request.getHeaders().set(LoggingContextFilter.CORRELATION_ID_HEADER, correlationId);
                     }
-                    return execution.execute(request, body);
+                    try {
+                        return execution.execute(request, body);
+                    } catch (IllegalArgumentException | IllegalStateException noInstance) {
+                        // CFL-42 : banque absente d'Eureka. C'est une panne (503), pas une demande invalide (400).
+                        throw new IOException("Aucune instance disponible pour " + request.getURI().getHost(),
+                                noInstance);
+                    }
                 });
     }
 }

@@ -48,6 +48,22 @@ resilience4j:
       issuer-authorize:
         timeout-duration: 5s
         cancel-running-future: true
+  # CFL-42 : 3 pannes sur les 5 derniers appels -> circuit ouvert, refus immédiat BANQUE_INDISPONIBLE.
+  # Après 15 s, un seul paiement d'essai part vers la banque : réussi, le circuit se referme ; sinon il se rouvre.
+  # Une réponse 4xx ou une carte refusée n'est pas une panne : la banque a répondu.
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 5
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 60
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 1
+        record-exceptions:
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.client.ResourceAccessException
+          - org.springframework.web.client.HttpServerErrorException
 
 # CFL-38 : table de routage BIN vers service émetteur
 cartati:
