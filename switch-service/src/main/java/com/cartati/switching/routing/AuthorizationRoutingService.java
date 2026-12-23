@@ -8,6 +8,8 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import com.cartati.switching.resilience.IssuerCircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import org.slf4j.Logger;
@@ -43,6 +45,7 @@ public class AuthorizationRoutingService {
     private final IssuerClient issuerClient;
     private final TransactionJournalService journalService;
     private final TimeLimiter timeLimiter;
+    private final IssuerCircuitBreaker circuitBreaker;
     private final ExecutorService executor;
     private final FaultModeHolder faultModeHolder;
 
@@ -51,12 +54,14 @@ public class AuthorizationRoutingService {
             IssuerClient issuerClient,
             TransactionJournalService journalService,
             TimeLimiterRegistry timeLimiterRegistry,
+            IssuerCircuitBreaker circuitBreaker,
             FaultModeHolder faultModeHolder
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
         this.journalService = journalService;
         this.timeLimiter = timeLimiterRegistry.timeLimiter(TIMELIMITER_INSTANCE);
+        this.circuitBreaker = circuitBreaker;
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
         this.faultModeHolder = faultModeHolder;
     }
@@ -105,11 +110,17 @@ public class AuthorizationRoutingService {
         // Appel réseau HORS transaction, puis enregistrement garde-fou + réponse cohérente (relay commun).
         // CFL-41 : l'appel est enveloppé dans un TimeLimiter Resilience4j (5 s par défaut).
         // En cas de timeout, on envoie un reversal automatique (motif TIMEOUT) et on répond ANNULEE à A.
+        // CFL-42 : le circuit breaker entoure le TimeLimiter, un timeout compte donc comme une panne.
         IssuerAuthorizationResponse issuerResponse;
         try {
             Callable<IssuerAuthorizationResponse> call = buildIssuerCall(issuerService, issuerRequest);
-            issuerResponse = timeLimiter.executeFutureSupplier(
-                    () -> executor.submit(call));
+            issuerResponse = circuitBreaker.call(issuerService,
+                    () -> timeLimiter.executeFutureSupplier(() -> executor.submit(call)));
+        } catch (CallNotPermittedException circuitOpen) {
+            // Rien n'est parti vers la banque : aucun reversal à envoyer.
+            log.warn("[transactionId={}] Circuit ouvert vers {} : refus immédiat",
+                    request.transactionId(), issuerService);
+            return refuse(request, NO_ANSWER_CODE, "Banque indisponible, réessayez plus tard");
         } catch (TimeoutException timeout) {
             log.warn("[transactionId={}] Timeout émetteur ({}) — reversal automatique envoyé",
                     request.transactionId(), TIMELIMITER_INSTANCE);
@@ -199,6 +210,12 @@ public class AuthorizationRoutingService {
         if (journalResult.alreadyExists()) {
             return buildResponseFromEntry(journalResult.entry());
         }
+        return refuse(request, declineCode, message);
+    }
+
+    /** Refus décidé par B pour une demande déjà journalisée. */
+    private AcquirerAuthorizationResponse refuse(
+            AcquirerAuthorizationRequest request, String declineCode, String message) {
         Instant now = Instant.now();
         journalService.recordResponse(request.transactionId(),
                 TransactionStatus.REFUSEE, declineCode, null, now);
@@ -242,8 +259,8 @@ public class AuthorizationRoutingService {
         TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
                 .orElseThrow(() -> new UnknownTransactionException(transactionId));
 
-        if (entry.getIssuerService() == null) {
-            return buildResponseFromEntry(entry); // refusée par le switch : aucun émetteur à interroger
+        if (entry.getIssuerService() == null || refusedByOpenCircuit(entry)) {
+            return buildResponseFromEntry(entry); // refusée par le switch : l'émetteur ne la connaît pas
         }
         // Appel réseau HORS transaction/verrou.
         IssuerAuthorizationResponse issuerResponse =
@@ -462,6 +479,10 @@ public class AuthorizationRoutingService {
 
     private static boolean isSuccess(IssuerOperationResponse issuerResponse) {
         return "SUCCESS".equals(issuerResponse.result());
+    }
+
+    private static boolean refusedByOpenCircuit(TransactionJournalEntry entry) {
+        return entry.getStatus() == TransactionStatus.REFUSEE && NO_ANSWER_CODE.equals(entry.getDeclineCode());
     }
 
     private static String issuerOf(TransactionJournalEntry entry) {

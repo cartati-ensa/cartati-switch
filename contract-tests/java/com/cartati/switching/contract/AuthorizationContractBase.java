@@ -18,6 +18,7 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import com.cartati.switching.resilience.IssuerCircuitBreaker;
 import com.cartati.switching.routing.AuthorizationRoutingService;
 import com.cartati.switching.routing.BinRoutingProperties;
 import com.cartati.switching.routing.BinRoutingService;
@@ -25,6 +26,7 @@ import com.cartati.switching.routing.IssuerAuthorizationRequest;
 import com.cartati.switching.routing.IssuerAuthorizationResponse;
 import com.cartati.switching.routing.IssuerClient;
 import com.cartati.switching.routing.IssuerOperationResponse;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import java.time.Duration;
@@ -255,6 +257,12 @@ public abstract class AuthorizationContractBase {
         TimeLimiterRegistry timeLimiterRegistry() {
             return TimeLimiterRegistry.of(
                     TimeLimiterConfig.custom().timeoutDuration(Duration.ofHours(1)).build());
+        }
+
+        /** CFL-42 : disjoncteur neuf, donc fermé. */
+        @Bean
+        IssuerCircuitBreaker issuerCircuitBreaker() {
+            return new IssuerCircuitBreaker(CircuitBreakerRegistry.ofDefaults());
         }
     }
 
