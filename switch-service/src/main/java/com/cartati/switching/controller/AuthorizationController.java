@@ -1,6 +1,7 @@
 
 package com.cartati.switching.controller;
 
+import com.cartati.switching.config.LoggingContextFilter;
 import com.cartati.switching.routing.AcquirerAuthorizationRequest;
 import com.cartati.switching.routing.AcquirerAuthorizationResponse;
 import com.cartati.switching.routing.AuthorizationRoutingService;
@@ -11,6 +12,7 @@ import com.cartati.switching.routing.RefundRequest;
 import com.cartati.switching.routing.RefundResponse;
 import jakarta.validation.Valid;
 import java.util.UUID;
+import org.slf4j.MDC;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -53,7 +55,10 @@ public class AuthorizationController {
     /** État courant (contrat A→B) : relaie la lecture d'état vers l'émetteur, rend visible l'expiration. */
     @GetMapping("/{transactionId}")
     public AcquirerAuthorizationResponse getState(@PathVariable String transactionId) {
-        return authorizationRoutingService.getState(UUID.fromString(transactionId));
+        UUID id = UUID.fromString(transactionId);
+        // Pas d'en-tête X-Transaction-Id sur ce GET : logs et trace le prennent ici (retiré par LoggingContextFilter)
+        MDC.put(LoggingContextFilter.TRANSACTION_ID_KEY, id.toString());
+        return authorizationRoutingService.getState(id);
     }
 
     /** CFL-48 : relais de l'OTP saisi par le client vers l'émetteur (A -> B -> C). */

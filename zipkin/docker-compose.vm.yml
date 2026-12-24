@@ -1,0 +1,23 @@
+# CFL-63 : Zipkin sur l'environnement commun (VM).
+# Projet Compose séparé, comme Kafka : /opt/cartati/docker-compose.yml n'est pas remplacé.
+# Services : http://zipkin:9411 sur le réseau CARTATI. Navigateur : tunnel SSH (jamais de port public).
+# Mise en service : contracts/tracing.md
+name: cartati-zipkin
+
+services:
+  zipkin:
+    image: openzipkin/zipkin-slim:3.5
+    container_name: cartati-zipkin
+    restart: unless-stopped
+    mem_limit: 384m
+    environment:
+      JAVA_OPTS: "-Xms64m -Xmx192m"
+      MEM_MAX_SPANS: 50000
+    ports:
+      - "127.0.0.1:9411:9411"
+    networks: [cartati]
+
+networks:
+  cartati:
+    external: true
+    name: ${CARTATI_NETWORK:?CARTATI_NETWORK doit contenir le nom du réseau Docker de CARTATI}
