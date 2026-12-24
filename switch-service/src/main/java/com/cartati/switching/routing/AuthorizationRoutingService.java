@@ -12,6 +12,7 @@ import com.cartati.switching.resilience.IssuerCircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
+import io.micrometer.context.ContextSnapshotFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -154,10 +155,10 @@ public class AuthorizationRoutingService {
             String issuerService, IssuerAuthorizationRequest issuerRequest) {
         FaultMode mode = faultModeHolder.get();
         if (mode == null) {
-            return withLogContext(() -> issuerClient.authorize(issuerService, issuerRequest));
+            return withCallerContext(() -> issuerClient.authorize(issuerService, issuerRequest));
         }
         log.warn("[transactionId={}] Mode panne actif : {}", issuerRequest.transactionId(), mode);
-        return withLogContext(() -> {
+        return withCallerContext(() -> {
             if (mode == FaultMode.BANQUE_INDISPONIBLE) {
                 throw new ResourceAccessException("Banque indisponible (mode panne)");
             }
@@ -175,10 +176,11 @@ public class AuthorizationRoutingService {
     /**
      * CFL-41 : l'appel part sur un autre thread. Sans recopier le contexte de logs, X-Correlation-Id ne serait
      * plus transmis à C et le paiement ne se suivrait plus de A à C.
+     * CFL-63 : même chose pour la trace en cours. Sans elle, l'appel à C ouvrirait une nouvelle trace.
      */
-    private static <T> Callable<T> withLogContext(Callable<T> call) {
+    private static <T> Callable<T> withCallerContext(Callable<T> call) {
         Map<String, String> context = MDC.getCopyOfContextMap();
-        return () -> {
+        return ContextSnapshotFactory.builder().build().captureAll().wrap(() -> {
             if (context != null) {
                 MDC.setContextMap(context);
             }
@@ -187,7 +189,7 @@ public class AuthorizationRoutingService {
             } finally {
                 MDC.clear();
             }
-        };
+        });
     }
 
     /**

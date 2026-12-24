@@ -1,4 +1,4 @@
-# Infra locale de dev (Postgres, Kafka). Les services se lancent avec Maven.
+# Infra locale de dev (Postgres, Kafka, Zipkin). Les services se lancent avec Maven.
 services:
   postgres:
     image: postgres:16
@@ -59,6 +59,16 @@ services:
     entrypoint: ["bash", "/create-topics.sh"]
     volumes:
       - ./kafka/create-topics.sh:/create-topics.sh:ro
+
+  # CFL-63 : traces des paiements, sur http://localhost:9411 (gardées en mémoire, perdues à l'arrêt)
+  zipkin:
+    image: openzipkin/zipkin-slim:3.5
+    mem_limit: 384m
+    environment:
+      JAVA_OPTS: "-Xms64m -Xmx192m"
+      MEM_MAX_SPANS: 50000
+    ports:
+      - "127.0.0.1:9411:9411"
 
 volumes:
   postgres-data:

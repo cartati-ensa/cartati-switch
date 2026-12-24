@@ -10,6 +10,7 @@ Projet SOA CARTATI · Jira : clé **CFL** · board « CFL – Équipe B (Switch)
 | `token-service/` | 8084 | Tokenisation et cryptogramme |
 | `contracts/` | — | Contrat A→B + format du fichier de compensation (propriété de B) |
 | `kafka/` | — | Création des topics et Compose de la VM (doc : `contracts/kafka-topics.md`) |
+| `zipkin/` | — | Zipkin sur la VM (doc : `contracts/tracing.md`) |
 | `contract-tests/` | — | Tests de contrat (CFL-25) |
 
 
@@ -22,7 +23,7 @@ démonstration : `cartati-acquirer/docs/demo.md`.
 ## Lancer en local
 ```bash
 cp .env.example .env          # puis remplir les mots de passe
-docker compose up -d          # Postgres + Kafka
+docker compose up -d          # Postgres + Kafka + Zipkin
 mvn clean install
 mvn -pl <module> spring-boot:run
 ```

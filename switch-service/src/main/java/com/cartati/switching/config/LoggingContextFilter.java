@@ -24,7 +24,7 @@ public class LoggingContextFilter extends OncePerRequestFilter {
     public static final String CORRELATION_ID_HEADER = "X-Correlation-Id";
     public static final String CORRELATION_ID_KEY = "correlationId";
     static final String TRANSACTION_ID_HEADER = "X-Transaction-Id";
-    static final String TRANSACTION_ID_KEY = "transactionId";
+    public static final String TRANSACTION_ID_KEY = "transactionId";
 
     /** Pas de retour à la ligne ni de caractère exotique : une valeur reçue ne peut pas fausser les logs. */
     private static final Pattern SAFE_ID = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$");
