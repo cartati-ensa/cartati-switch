@@ -3,6 +3,7 @@ package com.cartati.switching.routing;
 import com.cartati.switching.admin.FaultMode;
 import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.common.PanMasker;
+import com.cartati.switching.fraud.FraudDetectionService;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
@@ -39,6 +40,9 @@ public class AuthorizationRoutingService {
     /** Contrat A→B : raison donnée à A quand la banque n'a pas répondu à temps. */
     private static final String NO_ANSWER_CODE = "BANQUE_INDISPONIBLE";
 
+    /** CFL-44 : refus de l'anti-fraude du switch (la banque utilise aussi ce code, pour un CVV faux). */
+    private static final String FRAUD_CODE = "SUSPICION_FRAUDE";
+
     /** CFL-43 : retard simulé, plus long que le TimeLimiter (5 s). */
     private static final long SLOW_BANK_DELAY_MS = 8_000;
 
@@ -49,6 +53,7 @@ public class AuthorizationRoutingService {
     private final IssuerCircuitBreaker circuitBreaker;
     private final ExecutorService executor;
     private final FaultModeHolder faultModeHolder;
+    private final FraudDetectionService fraudDetection;
 
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
@@ -56,7 +61,8 @@ public class AuthorizationRoutingService {
             TransactionJournalService journalService,
             TimeLimiterRegistry timeLimiterRegistry,
             IssuerCircuitBreaker circuitBreaker,
-            FaultModeHolder faultModeHolder
+            FaultModeHolder faultModeHolder,
+            FraudDetectionService fraudDetection
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
@@ -65,6 +71,7 @@ public class AuthorizationRoutingService {
         this.circuitBreaker = circuitBreaker;
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
         this.faultModeHolder = faultModeHolder;
+        this.fraudDetection = fraudDetection;
     }
 
 
@@ -72,7 +79,7 @@ public class AuthorizationRoutingService {
             AcquirerAuthorizationRequest request
     ) {
         if ("MOBILE_WALLET".equals(request.channel()) || request.card() == null) {
-            return refuseWithoutIssuer(request, "SUSPICION_FRAUDE",
+            return refuseWithoutIssuer(request, FRAUD_CODE,
                     "Canal MOBILE_WALLET non encore supporté par le routage BIN");
         }
 
@@ -91,6 +98,12 @@ public class AuthorizationRoutingService {
         IdempotentJournalResult journalResult = journalOnce(request, issuerService);
         if (journalResult.alreadyExists()) {
             return buildResponseFromEntry(journalResult.entry());
+        }
+
+        // CFL-44 : après le journal, pour qu'un doublon garde sa réponse et ne compte pas deux fois. Rien n'est
+        // parti vers la banque : ni reversal, ni panne pour le circuit breaker. La règle n'est pas dite à A.
+        if (fraudDetection.isSuspicious(request)) {
+            return refuse(request, FRAUD_CODE, "Paiement refusé par mesure de sécurité");
         }
 
         IssuerAuthorizationRequest issuerRequest =
@@ -261,7 +274,7 @@ public class AuthorizationRoutingService {
         TransactionJournalEntry entry = journalService.findByTransactionId(transactionId)
                 .orElseThrow(() -> new UnknownTransactionException(transactionId));
 
-        if (entry.getIssuerService() == null || refusedByOpenCircuit(entry)) {
+        if (entry.getIssuerService() == null || maybeUnknownToIssuer(entry)) {
             return buildResponseFromEntry(entry); // refusée par le switch : l'émetteur ne la connaît pas
         }
         // Appel réseau HORS transaction/verrou.
@@ -483,8 +496,13 @@ public class AuthorizationRoutingService {
         return "SUCCESS".equals(issuerResponse.result());
     }
 
-    private static boolean refusedByOpenCircuit(TransactionJournalEntry entry) {
-        return entry.getStatus() == TransactionStatus.REFUSEE && NO_ANSWER_CODE.equals(entry.getDeclineCode());
+    /**
+     * Refus du circuit breaker ou de l'anti-fraude. SUSPICION_FRAUDE peut aussi venir de la banque : le refus
+     * étant définitif, le journal donne la même réponse qu'elle.
+     */
+    private static boolean maybeUnknownToIssuer(TransactionJournalEntry entry) {
+        return entry.getStatus() == TransactionStatus.REFUSEE
+                && (NO_ANSWER_CODE.equals(entry.getDeclineCode()) || FRAUD_CODE.equals(entry.getDeclineCode()));
     }
 
     private static String issuerOf(TransactionJournalEntry entry) {

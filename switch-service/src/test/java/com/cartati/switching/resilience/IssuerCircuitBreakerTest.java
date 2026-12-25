@@ -44,7 +44,9 @@ import static org.mockito.Mockito.verify;
  */
 @SpringBootTest(properties = {
         "spring.config.location=file:src/main/resources/application.yml,file:src/test/resources/application.yml",
-        "resilience4j.timelimiter.instances.issuer-authorize.timeout-duration=300ms"
+        "resilience4j.timelimiter.instances.issuer-authorize.timeout-duration=300ms",
+        // CFL-44 : cette classe fait plus de 10 paiements par minute avec la même carte
+        "cartati.switch.fraud.max-payments=1000"
 })
 class IssuerCircuitBreakerTest {
 
