@@ -2,6 +2,7 @@ package com.cartati.switching.routing;
 
 import com.cartati.switching.admin.FaultMode;
 import com.cartati.switching.admin.FaultModeHolder;
+import com.cartati.switching.fraud.FraudDetectionService;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
@@ -39,6 +40,7 @@ class AuthorizationRoutingServiceCfl69Test {
     @Mock private BinRoutingService binRoutingService;
     @Mock private IssuerClient issuerClient;
     @Mock private TransactionJournalService journalService;
+    @Mock private FraudDetectionService fraudDetection;
 
     /** TimeLimiterRegistry avec timeout généreux (10 s) pour les tests nominaux. */
     private TimeLimiterRegistry timeLimiterRegistry;
@@ -52,7 +54,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofSeconds(10)).build());
         routingService = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, journalService, timeLimiterRegistry,
-                closedCircuit(), new FaultModeHolder());
+                closedCircuit(), new FaultModeHolder(), fraudDetection);
 
         journalEntry = TransactionJournalEntry.newRequest(
                 TX_ID, 12550L, "MAD", "ECOMMERCE",
@@ -347,6 +349,50 @@ class AuthorizationRoutingServiceCfl69Test {
         assertFalse(sent.contains("987"));
     }
 
+    // ── CFL-44 : anti-fraude ──────────────────────────────────────────────────
+
+    @Test
+    void authorize_suspicious_isRefusedAndNeverReachesTheIssuer() {
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+        when(fraudDetection.isSuspicious(any())).thenReturn(true);
+
+        AcquirerAuthorizationResponse response = routingService.authorize(authorizeRequest());
+
+        assertEquals("REFUSEE", response.status());
+        assertEquals("SUSPICION_FRAUDE", response.declineCode());
+        verify(journalService).recordResponse(
+                eq(TX_ID), eq(TransactionStatus.REFUSEE), eq("SUSPICION_FRAUDE"), isNull(), any());
+        verifyNoInteractions(issuerClient); // ni autorisation, ni reversal
+    }
+
+    /** Un doublon reçoit la réponse conservée : l'anti-fraude ne rejuge pas un paiement déjà traité. */
+    @Test
+    void authorize_duplicate_isNotCheckedAgain() {
+        when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, true));
+
+        routingService.authorize(authorizeRequest());
+
+        verifyNoInteractions(fraudDetection);
+    }
+
+    /** La banque n'a jamais reçu ce paiement : l'interroger donnerait une erreur 404. */
+    @Test
+    void getState_refusedForFraud_isReadFromTheJournal() {
+        journalEntry.applyResponse(TransactionStatus.REFUSEE, "SUSPICION_FRAUDE", null,
+                Instant.parse("2026-12-14T10:15:31Z"));
+        when(journalService.findByTransactionId(TX_ID)).thenReturn(Optional.of(journalEntry));
+
+        AcquirerAuthorizationResponse response = routingService.getState(TX_ID);
+
+        assertEquals("REFUSEE", response.status());
+        assertEquals("SUSPICION_FRAUDE", response.declineCode());
+        verifyNoInteractions(issuerClient);
+    }
+
     // ── CFL-41 : timeout émetteur + reversal automatique ─────────────────────
 
     /** Timeout émetteur : reversal envoyé avec motif TIMEOUT, réponse ANNULEE à A. */
@@ -357,7 +403,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, journalService, shortRegistry,
-                closedCircuit(), new FaultModeHolder());
+                closedCircuit(), new FaultModeHolder(), fraudDetection);
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
@@ -392,7 +438,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, journalService, shortRegistry,
-                closedCircuit(), new FaultModeHolder());
+                closedCircuit(), new FaultModeHolder(), fraudDetection);
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
@@ -438,7 +484,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 .thenReturn(new IdempotentJournalResult(journalEntry, false));
         return new AuthorizationRoutingService(binRoutingService, issuerClient, journalService,
                 TimeLimiterRegistry.of(TimeLimiterConfig.custom().timeoutDuration(timeout).build()),
-                closedCircuit(), holder);
+                closedCircuit(), holder, fraudDetection);
     }
 
     private static IssuerAuthorizationResponse authorized() {

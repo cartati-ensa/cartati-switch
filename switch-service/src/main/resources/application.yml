@@ -79,6 +79,12 @@ cartati:
     settlement:
       cron: "0 5 0 * * *"
       topic: cartati.settlement
+    # CFL-44 : anti-fraude, refus SUSPICION_FRAUDE sans appeler la banque
+    fraud:
+      max-payments: 10          # par carte pendant "window" ; le 11e est refusé
+      window: 60s
+      max-amount-cents: 2000000 # 20 000 MAD
+      allowed-countries: ["MA"]
     routing:
       bin-to-issuer:
         "400000": issuer-service

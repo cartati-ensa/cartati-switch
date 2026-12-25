@@ -13,8 +13,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.controller.AuthorizationController;
+import com.cartati.switching.fraud.FraudDetectionService;
+import com.cartati.switching.fraud.FraudProperties;
 import com.cartati.switching.journal.JournalDecision;
 import com.cartati.switching.journal.TransactionJournalEntry;
+import com.cartati.switching.journal.TransactionJournalRepository;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
@@ -83,7 +86,9 @@ import org.springframework.test.web.servlet.ResultMatcher;
         BinRoutingService.class,
         AuthorizationContractBase.TimeLimiterTestConfig.class,
         AuthorizationContractBase.ContractResponseGuards.class,
-        FaultModeHolder.class
+        FaultModeHolder.class,
+        FraudDetectionService.class,
+        FraudProperties.class
 })
 @TestPropertySource(properties = "cartati.switch.routing.bin-to-issuer.400000=issuer-service")
 public abstract class AuthorizationContractBase {
@@ -130,6 +135,10 @@ public abstract class AuthorizationContractBase {
 
     @MockBean
     private TransactionJournalService journalService;
+
+    /** CFL-44 : anti-fraude réel ; le mock répond 0 paiement récent, la règle de fréquence reste muette. */
+    @MockBean
+    private TransactionJournalRepository journalRepository;
 
     @BeforeEach
     void setUp() {
