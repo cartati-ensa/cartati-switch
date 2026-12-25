@@ -10,3 +10,8 @@ spring:
 eureka:
   client:
     enabled: false
+
+# Clé factice, pour les tests seulement
+cartati:
+  token:
+    encryption-key: MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=

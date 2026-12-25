@@ -39,6 +39,7 @@ class AuthorizationRoutingServiceCfl69Test {
 
     @Mock private BinRoutingService binRoutingService;
     @Mock private IssuerClient issuerClient;
+    @Mock private TokenClient tokenClient;
     @Mock private TransactionJournalService journalService;
     @Mock private FraudDetectionService fraudDetection;
 
@@ -53,7 +54,7 @@ class AuthorizationRoutingServiceCfl69Test {
         timeLimiterRegistry = TimeLimiterRegistry.of(
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofSeconds(10)).build());
         routingService = new AuthorizationRoutingService(
-                binRoutingService, issuerClient, journalService, timeLimiterRegistry,
+                binRoutingService, issuerClient, tokenClient, journalService, timeLimiterRegistry,
                 closedCircuit(), new FaultModeHolder(), fraudDetection);
 
         journalEntry = TransactionJournalEntry.newRequest(
@@ -393,6 +394,62 @@ class AuthorizationRoutingServiceCfl69Test {
         verifyNoInteractions(issuerClient);
     }
 
+    // ── CFL-45 : paiement mobile (QR code) ────────────────────────────────────
+
+    private AcquirerAuthorizationRequest walletRequest() {
+        return new AcquirerAuthorizationRequest(
+                TX_ID, 12550L, "MAD", "MOBILE_WALLET", null,
+                new AcquirerAuthorizationRequest.WalletData("tok_8c1f0e9b2a7d4c3e", "A1B2C3D4E5F6"),
+                new AcquirerAuthorizationRequest.MerchantData("M-0001", "Boutique", "TPE-02", "5411", "MA"),
+                Instant.parse("2026-12-14T10:15:30Z"));
+    }
+
+    @Test
+    void wallet_accepted_sendsTheRealCardToTheIssuerWithoutCvv() {
+        when(tokenClient.detokenize(any())).thenReturn(
+                new TokenClient.Detokenization("ACCEPTE", "4970101234567890", 9, 2028));
+        when(binRoutingService.resolveIssuer("4970101234567890")).thenReturn(ISSUER);
+        when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenReturn(authorized());
+        when(journalService.recordResponse(any(), any(), any(), any(), any()))
+                .thenReturn(new JournalDecision(TransactionStatus.AUTORISEE, null, "A1B2C3",
+                        "497010******7890", 12550L, "MAD", Instant.parse("2026-12-14T10:15:31Z")));
+
+        assertEquals("AUTORISEE", routingService.authorize(walletRequest()).status());
+
+        verify(issuerClient).authorize(eq(ISSUER), argThat(sent -> "4970101234567890".equals(sent.pan())
+                && sent.expiryMonth() == 9 && sent.expiryYear() == 2028
+                && sent.cvv() == null && "MOBILE_WALLET".equals(sent.channel())));
+        verify(fraudDetection).isSuspicious(any()); // les règles de CFL-44 s'appliquent aussi
+    }
+
+    @Test
+    void wallet_replayedCryptogram_isRefusedWithoutCallingTheIssuer() {
+        when(tokenClient.detokenize(any())).thenReturn(new TokenClient.Detokenization("REJEU", null, null, null));
+        when(journalService.findOrRecordRequest(any(), isNull()))
+                .thenReturn(new IdempotentJournalResult(journalEntry, false));
+
+        AcquirerAuthorizationResponse response = routingService.authorize(walletRequest());
+
+        assertEquals("REFUSEE", response.status());
+        assertEquals("SUSPICION_FRAUDE", response.declineCode());
+        verify(journalService).recordResponse(
+                eq(TX_ID), eq(TransactionStatus.REFUSEE), eq("SUSPICION_FRAUDE"), isNull(), any());
+        verifyNoInteractions(issuerClient, binRoutingService);
+    }
+
+    /** token-service arrêté : rien n'est journalisé ni envoyé, le même paiement pourra être renvoyé. */
+    @Test
+    void wallet_tokenServiceDown_leavesNoTrace() {
+        when(tokenClient.detokenize(any()))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("injoignable"));
+
+        assertThrows(org.springframework.web.client.ResourceAccessException.class,
+                () -> routingService.authorize(walletRequest()));
+        verifyNoInteractions(journalService, issuerClient);
+    }
+
     // ── CFL-41 : timeout émetteur + reversal automatique ─────────────────────
 
     /** Timeout émetteur : reversal envoyé avec motif TIMEOUT, réponse ANNULEE à A. */
@@ -402,7 +459,7 @@ class AuthorizationRoutingServiceCfl69Test {
         TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
-                binRoutingService, issuerClient, journalService, shortRegistry,
+                binRoutingService, issuerClient, tokenClient, journalService, shortRegistry,
                 closedCircuit(), new FaultModeHolder(), fraudDetection);
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
@@ -437,7 +494,7 @@ class AuthorizationRoutingServiceCfl69Test {
         TimeLimiterRegistry shortRegistry = TimeLimiterRegistry.of(
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
-                binRoutingService, issuerClient, journalService, shortRegistry,
+                binRoutingService, issuerClient, tokenClient, journalService, shortRegistry,
                 closedCircuit(), new FaultModeHolder(), fraudDetection);
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
@@ -482,7 +539,7 @@ class AuthorizationRoutingServiceCfl69Test {
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
                 .thenReturn(new IdempotentJournalResult(journalEntry, false));
-        return new AuthorizationRoutingService(binRoutingService, issuerClient, journalService,
+        return new AuthorizationRoutingService(binRoutingService, issuerClient, tokenClient, journalService,
                 TimeLimiterRegistry.of(TimeLimiterConfig.custom().timeoutDuration(timeout).build()),
                 closedCircuit(), holder, fraudDetection);
     }
