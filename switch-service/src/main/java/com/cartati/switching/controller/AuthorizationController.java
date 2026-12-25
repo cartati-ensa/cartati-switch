@@ -45,6 +45,16 @@ public class AuthorizationController {
             throw new IllegalArgumentException("currency, channel, merchant.merchantId and requestedAt are required");
         }
 
+        // CFL-45 : le contrat exige soit une carte, soit un portefeuille (canal MOBILE_WALLET uniquement)
+        boolean mobile = "MOBILE_WALLET".equals(request.channel());
+        if (mobile != (request.wallet() != null) || mobile == (request.card() != null)) {
+            throw new IllegalArgumentException("wallet is required for MOBILE_WALLET, card for other channels");
+        }
+        if (mobile && !(validWalletField(request.wallet().token())
+                && validWalletField(request.wallet().cryptogram()))) {
+            throw new IllegalArgumentException("wallet.token and wallet.cryptogram must be 8 to 64 characters");
+        }
+
         if (request.amount() <= 0) {
             throw new IllegalArgumentException("amount must be at least 1");
         }
@@ -114,6 +124,10 @@ public class AuthorizationController {
             throw new IllegalArgumentException("X-Transaction-Id does not match transactionId");
         }
         return authorizationRoutingService.refund(transactionId, request.refundId(), request.amount());
+    }
+
+    private static boolean validWalletField(String value) {
+        return !isBlank(value) && value.length() >= 8 && value.length() <= 64;
     }
 
     private static boolean isBlank(String value) {

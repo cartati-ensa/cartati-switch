@@ -42,12 +42,14 @@ public class AuthorizationRoutingService {
 
     /** CFL-44 : refus de l'anti-fraude du switch (la banque utilise aussi ce code, pour un CVV faux). */
     private static final String FRAUD_CODE = "SUSPICION_FRAUDE";
+    private static final String FRAUD_MESSAGE = "Paiement refusé par mesure de sécurité";
 
     /** CFL-43 : retard simulé, plus long que le TimeLimiter (5 s). */
     private static final long SLOW_BANK_DELAY_MS = 8_000;
 
     private final BinRoutingService binRoutingService;
     private final IssuerClient issuerClient;
+    private final TokenClient tokenClient;
     private final TransactionJournalService journalService;
     private final TimeLimiter timeLimiter;
     private final IssuerCircuitBreaker circuitBreaker;
@@ -58,6 +60,7 @@ public class AuthorizationRoutingService {
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
             IssuerClient issuerClient,
+            TokenClient tokenClient,
             TransactionJournalService journalService,
             TimeLimiterRegistry timeLimiterRegistry,
             IssuerCircuitBreaker circuitBreaker,
@@ -66,6 +69,7 @@ public class AuthorizationRoutingService {
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
+        this.tokenClient = tokenClient;
         this.journalService = journalService;
         this.timeLimiter = timeLimiterRegistry.timeLimiter(TIMELIMITER_INSTANCE);
         this.circuitBreaker = circuitBreaker;
@@ -75,14 +79,25 @@ public class AuthorizationRoutingService {
     }
 
 
-    public AcquirerAuthorizationResponse authorize(
-            AcquirerAuthorizationRequest request
-    ) {
-        if ("MOBILE_WALLET".equals(request.channel()) || request.card() == null) {
-            return refuseWithoutIssuer(request, FRAUD_CODE,
-                    "Canal MOBILE_WALLET non encore supporté par le routage BIN");
+    /**
+     * CFL-45 : un paiement par QR est d'abord converti en paiement par carte, puis suit le chemin commun (BIN,
+     * journal, anti-fraude, circuit breaker). La banque ne reçoit pas de CVV : le cryptogramme le remplace.
+     */
+    public AcquirerAuthorizationResponse authorize(AcquirerAuthorizationRequest request) {
+        if (request.wallet() == null) {
+            return authorizeCard(request);
         }
+        TokenClient.Detokenization card = tokenClient.detokenize(request);
+        if (!card.accepted()) {
+            log.warn("[transactionId={}] Paiement mobile refusé, cryptogramme : {}",
+                    request.transactionId(), card.result());
+            return refuseWithoutIssuer(request, FRAUD_CODE, FRAUD_MESSAGE);
+        }
+        return authorizeCard(request.withCard(new AcquirerAuthorizationRequest.CardData(
+                card.pan(), card.expiryMonth(), card.expiryYear(), null)));
+    }
 
+    private AcquirerAuthorizationResponse authorizeCard(AcquirerAuthorizationRequest request) {
         String pan = request.card().pan();
 
         String issuerService;
@@ -103,7 +118,7 @@ public class AuthorizationRoutingService {
         // CFL-44 : après le journal, pour qu'un doublon garde sa réponse et ne compte pas deux fois. Rien n'est
         // parti vers la banque : ni reversal, ni panne pour le circuit breaker. La règle n'est pas dite à A.
         if (fraudDetection.isSuspicious(request)) {
-            return refuse(request, FRAUD_CODE, "Paiement refusé par mesure de sécurité");
+            return refuse(request, FRAUD_CODE, FRAUD_MESSAGE);
         }
 
         IssuerAuthorizationRequest issuerRequest =

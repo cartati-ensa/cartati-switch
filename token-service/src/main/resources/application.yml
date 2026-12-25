@@ -35,3 +35,9 @@ logging:
   pattern:
     # transactionId / correlationId sur chaque ligne (règle commune)
     level: "%5p [%X{correlationId:-}] [%X{transactionId:-}]"
+
+# CFL-45 : clé de chiffrement des PAN (32 octets en Base64, openssl rand -base64 32), obligatoire et jamais dans Git
+cartati:
+  token:
+    encryption-key: ${TOKEN_ENCRYPTION_KEY}
+    cryptogram-validity: 2m   # durée de vie d'un QR

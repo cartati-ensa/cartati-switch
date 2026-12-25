@@ -9,9 +9,22 @@ public record AcquirerAuthorizationRequest(
         String currency,
         String channel,
         CardData card,
+        WalletData wallet,
         MerchantData merchant,
         Instant requestedAt
 ) {
+
+    /** Paiement par carte, sans portefeuille mobile. */
+    public AcquirerAuthorizationRequest(UUID transactionId, long amount, String currency, String channel,
+                                        CardData card, MerchantData merchant, Instant requestedAt) {
+        this(transactionId, amount, currency, channel, card, null, merchant, requestedAt);
+    }
+
+    /** CFL-45 : la même demande, avec la carte retrouvée par token-service. */
+    AcquirerAuthorizationRequest withCard(CardData detokenized) {
+        return new AcquirerAuthorizationRequest(
+                transactionId, amount, currency, channel, detokenized, wallet, merchant, requestedAt);
+    }
 
     public record CardData(
             String pan,
@@ -23,6 +36,14 @@ public record AcquirerAuthorizationRequest(
         @Override
         public String toString() {
             return "CardData[redacted]";
+        }
+    }
+
+    /** CFL-45 : contenu du QR code (canal MOBILE_WALLET). */
+    public record WalletData(String token, String cryptogram) {
+        @Override
+        public String toString() {
+            return "WalletData[redacted]";
         }
     }
 

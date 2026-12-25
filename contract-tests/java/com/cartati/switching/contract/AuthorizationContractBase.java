@@ -29,6 +29,7 @@ import com.cartati.switching.routing.IssuerAuthorizationRequest;
 import com.cartati.switching.routing.IssuerAuthorizationResponse;
 import com.cartati.switching.routing.IssuerClient;
 import com.cartati.switching.routing.IssuerOperationResponse;
+import com.cartati.switching.routing.TokenClient;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
@@ -135,6 +136,10 @@ public abstract class AuthorizationContractBase {
 
     @MockBean
     private TransactionJournalService journalService;
+
+    /** CFL-45 : jamais appelé, les contrats actuels sont des paiements par carte. */
+    @MockBean
+    private TokenClient tokenClient;
 
     /** CFL-44 : anti-fraude réel ; le mock répond 0 paiement récent, la règle de fréquence reste muette. */
     @MockBean
