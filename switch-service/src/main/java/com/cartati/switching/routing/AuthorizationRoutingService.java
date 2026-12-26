@@ -9,11 +9,13 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import com.cartati.switching.metrics.PaymentMetrics;
 import com.cartati.switching.resilience.IssuerCircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import io.micrometer.context.ContextSnapshotFactory;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -56,6 +58,7 @@ public class AuthorizationRoutingService {
     private final ExecutorService executor;
     private final FaultModeHolder faultModeHolder;
     private final FraudDetectionService fraudDetection;
+    private final PaymentMetrics paymentMetrics;
 
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
@@ -65,7 +68,8 @@ public class AuthorizationRoutingService {
             TimeLimiterRegistry timeLimiterRegistry,
             IssuerCircuitBreaker circuitBreaker,
             FaultModeHolder faultModeHolder,
-            FraudDetectionService fraudDetection
+            FraudDetectionService fraudDetection,
+            PaymentMetrics paymentMetrics
     ) {
         this.binRoutingService = binRoutingService;
         this.issuerClient = issuerClient;
@@ -76,6 +80,7 @@ public class AuthorizationRoutingService {
         this.executor = Executors.newVirtualThreadPerTaskExecutor();
         this.faultModeHolder = faultModeHolder;
         this.fraudDetection = fraudDetection;
+        this.paymentMetrics = paymentMetrics;
     }
 
 
@@ -141,6 +146,7 @@ public class AuthorizationRoutingService {
         // En cas de timeout, on envoie un reversal automatique (motif TIMEOUT) et on répond ANNULEE à A.
         // CFL-42 : le circuit breaker entoure le TimeLimiter, un timeout compte donc comme une panne.
         IssuerAuthorizationResponse issuerResponse;
+        Timer.Sample sample = Timer.start();
         try {
             Callable<IssuerAuthorizationResponse> call = buildIssuerCall(issuerService, issuerRequest);
             issuerResponse = circuitBreaker.call(issuerService,
@@ -149,10 +155,13 @@ public class AuthorizationRoutingService {
             // Rien n'est parti vers la banque : aucun reversal à envoyer.
             log.warn("[transactionId={}] Circuit ouvert vers {} : refus immédiat",
                     request.transactionId(), issuerService);
+            sample.stop(paymentMetrics.authorizeDurationTimer());
             return refuse(request, NO_ANSWER_CODE, "Banque indisponible, réessayez plus tard");
         } catch (TimeoutException timeout) {
             log.warn("[transactionId={}] Timeout émetteur ({}) — reversal automatique envoyé",
                     request.transactionId(), TIMELIMITER_INSTANCE);
+            paymentMetrics.incrementIssuerAuthorizeTimeout();
+            sample.stop(paymentMetrics.authorizeDurationTimer());
             return cancelAfterTimeout(request.transactionId(), issuerService,
                     journalResult.entry());
         } catch (Exception wrapped) {
@@ -161,11 +170,15 @@ public class AuthorizationRoutingService {
             if (cause instanceof TimeoutException) {
                 log.warn("[transactionId={}] Timeout émetteur (wrapped) — reversal automatique envoyé",
                         request.transactionId());
+                paymentMetrics.incrementIssuerAuthorizeTimeout();
+                sample.stop(paymentMetrics.authorizeDurationTimer());
                 return cancelAfterTimeout(request.transactionId(), issuerService,
                         journalResult.entry());
             }
+            sample.stop(paymentMetrics.authorizeDurationTimer());
             throw wrapped instanceof RuntimeException re ? re : new RuntimeException(wrapped);
         }
+        sample.stop(paymentMetrics.authorizeDurationTimer());
         return relay(request.transactionId(), issuerResponse);
     }
 
