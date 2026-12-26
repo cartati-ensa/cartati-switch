@@ -10,7 +10,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-
 import com.cartati.switching.admin.FaultModeHolder;
 import com.cartati.switching.controller.AuthorizationController;
 import com.cartati.switching.fraud.FraudDetectionService;
@@ -29,6 +28,7 @@ import com.cartati.switching.routing.IssuerAuthorizationRequest;
 import com.cartati.switching.routing.IssuerAuthorizationResponse;
 import com.cartati.switching.routing.IssuerClient;
 import com.cartati.switching.routing.IssuerOperationResponse;
+import com.cartati.switching.metrics.PaymentMetrics;
 import com.cartati.switching.routing.TokenClient;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
@@ -49,6 +49,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Bean;
@@ -277,6 +278,12 @@ public abstract class AuthorizationContractBase {
         @Bean
         IssuerCircuitBreaker issuerCircuitBreaker() {
             return new IssuerCircuitBreaker(CircuitBreakerRegistry.ofDefaults());
+        }
+
+        /** CFL-63 : PaymentMetrics requiert un MeterRegistry absent du slice @WebMvcTest. */
+        @Bean
+        PaymentMetrics paymentMetrics() {
+            return new PaymentMetrics(new SimpleMeterRegistry());
         }
     }
 
