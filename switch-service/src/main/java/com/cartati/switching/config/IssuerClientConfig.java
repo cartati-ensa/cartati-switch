@@ -7,6 +7,7 @@ import org.springframework.boot.web.client.ClientHttpRequestFactorySettings;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
@@ -15,20 +16,27 @@ import java.time.Duration;
 @Configuration
 public class IssuerClientConfig {
 
+    /**
+     * CFL-74 : au plus 6 s par appel à la banque (annulation, capture, remboursement, OTP, lecture d'état).
+     * Plus que les 5 s du TimeLimiter : c'est lui qui interrompt une autorisation, puis l'annule.
+     */
     @Bean
     @LoadBalanced
     public RestClient.Builder issuerRestClientBuilder(RestClientBuilderConfigurer configurer) {
-        return serviceClient(configurer);
+        return serviceClient(configurer).requestFactory(within(Duration.ofSeconds(6)));
     }
 
     /** CFL-45 : au plus 2 s pour token-service, puis 5 s pour la banque. L'appel à la banque a son TimeLimiter. */
     @Bean
     @LoadBalanced
     public RestClient.Builder tokenRestClientBuilder(RestClientBuilderConfigurer configurer) {
-        return serviceClient(configurer).requestFactory(ClientHttpRequestFactories.get(
-                ClientHttpRequestFactorySettings.DEFAULTS
-                        .withConnectTimeout(Duration.ofSeconds(1))
-                        .withReadTimeout(Duration.ofSeconds(1))));
+        return serviceClient(configurer).requestFactory(within(Duration.ofSeconds(1)));
+    }
+
+    private static ClientHttpRequestFactory within(Duration readTimeout) {
+        return ClientHttpRequestFactories.get(ClientHttpRequestFactorySettings.DEFAULTS
+                .withConnectTimeout(Duration.ofSeconds(1))
+                .withReadTimeout(readTimeout));
     }
 
     private static RestClient.Builder serviceClient(RestClientBuilderConfigurer configurer) {

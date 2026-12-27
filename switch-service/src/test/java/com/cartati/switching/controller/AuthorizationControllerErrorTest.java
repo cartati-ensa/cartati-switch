@@ -1,6 +1,7 @@
 package com.cartati.switching.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -48,6 +49,18 @@ class AuthorizationControllerErrorTest {
         mockMvc.perform(get("/api/v1/authorizations/" + ID))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("TRANSACTION_NOT_FOUND"));
+    }
+
+    /** CFL-74, piège « montant décimal » : 150.5 centimes est refusé, jamais tronqué à 150. */
+    @Test
+    void decimalAmountReturns400WithoutReachingTheBank() throws Exception {
+        mockMvc.perform(post("/api/v1/authorizations/" + ID + "/capture")
+                        .header("X-Transaction-Id", ID)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":150.5}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        verifyNoInteractions(routingService);
     }
 
     @Test

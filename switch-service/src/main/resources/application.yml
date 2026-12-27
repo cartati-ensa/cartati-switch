@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: switch-service
+  jackson:
+    deserialization:
+      # Piège « montant décimal » : 150.5 centimes est refusé (400) au lieu d'être tronqué à 150
+      accept-float-as-int: false
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/cartati_switch}
     username: ${DB_USERNAME:cartati}
@@ -40,6 +44,10 @@ management:
   zipkin:
     tracing:
       endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
+  observations:
+    enable:
+      # CFL-74 : tâche des annulations à relancer (chaque minute), pas de trace, elle noierait les paiements
+      tasks.scheduled.execution: false
 
 logging:
   pattern:
@@ -75,6 +83,8 @@ resilience4j:
 # CFL-38 : table de routage BIN vers service émetteur
 cartati:
   switch:
+    # CFL-74 : annulations que la banque n'a pas confirmées, relancées jusqu'à sa réponse
+    reversal-retry-delay-ms: 60000
     # CFL-61 : chaque nuit à 00:05 UTC, pour la veille
     settlement:
       cron: "0 5 0 * * *"

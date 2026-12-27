@@ -78,6 +78,10 @@ public class TransactionJournalEntry {
     @Column(name = "authorized_at")
     private Instant authorizedAt;
 
+    /** CFL-74 : la banque n'a pas confirmé l'annulation, l'argent y est peut-être encore réservé. Null = non. */
+    @Column(name = "reversal_pending")
+    private Boolean reversalPending;
+
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
@@ -166,6 +170,10 @@ public class TransactionJournalEntry {
         this.updatedAt = Instant.now();
     }
 
+    public void setReversalPending(boolean pending) {
+        this.reversalPending = pending;
+    }
+
     public Long getId() { return id; }
     public UUID getTransactionId() { return transactionId; }
     public long getAmount() { return amount; }
@@ -184,6 +192,7 @@ public class TransactionJournalEntry {
     public Instant getReceivedAt() { return receivedAt; }
     public Instant getRespondedAt() { return respondedAt; }
     public Instant getAuthorizedAt() { return authorizedAt; }
+    public boolean isReversalPending() { return Boolean.TRUE.equals(reversalPending); }
     public Instant getUpdatedAt() { return updatedAt; }
     public Long getVersion() { return version; }
 }

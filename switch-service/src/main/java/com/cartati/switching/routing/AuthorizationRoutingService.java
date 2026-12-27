@@ -12,6 +12,8 @@ import com.cartati.switching.journal.TransactionStatus;
 import com.cartati.switching.metrics.PaymentMetrics;
 import com.cartati.switching.resilience.IssuerCircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.retry.Retry;
+import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
 import io.micrometer.context.ContextSnapshotFactory;
@@ -21,8 +23,10 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -59,6 +63,12 @@ public class AuthorizationRoutingService {
     private final FaultModeHolder faultModeHolder;
     private final FraudDetectionService fraudDetection;
     private final PaymentMetrics paymentMetrics;
+    /** CFL-74 : banque injoignable ou en erreur 5xx. Un refus 4xx est une réponse, le répéter ne sert à rien. */
+    private final Retry reversalRetry = Retry.of("issuer-reversal", RetryConfig.custom()
+            .maxAttempts(3)
+            .waitDuration(Duration.ofMillis(300))
+            .retryExceptions(ResourceAccessException.class, HttpServerErrorException.class)
+            .build());
 
     public AuthorizationRoutingService(
             BinRoutingService binRoutingService,
@@ -375,14 +385,16 @@ public class AuthorizationRoutingService {
     /**
      * CFL-41 : reversal automatique après timeout de l'émetteur.
      * Envoie un reversal (motif TIMEOUT) à C, journalise ANNULEE et renvoie la réponse à A.
-     * Si le reversal lui-même échoue (réseau), on journalise quand même ANNULEE pour ne pas
-     * laisser la transaction bloquée EN_ATTENTE, et on remonte l'exception à A (503).
+     * CFL-74 : trois essais rapprochés, sans risque car C ne libère l'argent qu'une fois par transaction.
+     * S'ils échouent, on journalise quand même ANNULEE pour ne pas laisser la transaction bloquée
+     * EN_ATTENTE, on remonte l'exception à A (503) et PendingReversalJob prend la suite.
      */
     private AcquirerAuthorizationResponse cancelAfterTimeout(
             UUID transactionId, String issuerService, TransactionJournalEntry entry) {
         try {
             IssuerOperationResponse reversalResponse =
-                    issuerClient.reverse(issuerService, transactionId, "TIMEOUT");
+                    reversalRetry.executeSupplier(
+                            () -> issuerClient.reverse(issuerService, transactionId, "TIMEOUT"));
             Instant respondedAt = reversalResponse.respondedAt() != null
                     ? reversalResponse.respondedAt() : Instant.now();
             TransactionStatus newStatus = TransactionStatus.fromValue(reversalResponse.transactionStatus());
@@ -404,6 +416,7 @@ public class AuthorizationRoutingService {
             log.error("[transactionId={}] Reversal timeout échoué : {}",
                     transactionId, reversalFailed.getMessage());
             Instant now = Instant.now();
+            journalService.setReversalPending(transactionId, true);
             journalService.recordResponse(transactionId, TransactionStatus.ANNULEE, NO_ANSWER_CODE, null, now);
             throw reversalFailed instanceof RuntimeException re ? re
                     : new RuntimeException(reversalFailed);

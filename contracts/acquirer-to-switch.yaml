@@ -29,7 +29,9 @@ info:
     | Appel | Délai max | Comportement si dépassé |
     |-------|-----------|-------------------------|
     | A → B (toutes les routes) | **8 s** | A garde la transaction `EN_ATTENTE` (jamais `AUTORISEE` par défaut), puis interroge `GET /api/v1/authorizations/{transactionId}` (toutes les 2 s, 5 fois max). Si la réponse reste inconnue, A envoie `POST …/cancel`. |
-    | B → C (contrat CFL-22) | **5 s** | B envoie un reversal à C et répond à A `ANNULEE` + `BANQUE_INDISPONIBLE`. |
+    | B → C, autorisation (contrat CFL-22) | **5 s** | B envoie un reversal à C et répond à A `ANNULEE` + `BANQUE_INDISPONIBLE`. |
+    | B → C (reversal, capture, remboursement, OTP, lecture) | **6 s** | B répond 503 à A. Un reversal est réessayé 3 fois, puis chaque minute jusqu'à la réponse de C : il ne libère l'argent qu'une fois. |
+    | B → token-service | **2 s** | B répond 503 à A, rien n'est journalisé. |
 
     Un timeout ne provoque **jamais** un deuxième débit : A ne réessaie qu'avec le **même** `transactionId` (idempotence).
 
