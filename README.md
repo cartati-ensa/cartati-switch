@@ -20,6 +20,22 @@ Projet SOA CARTATI · Jira : clé **CFL** · board « CFL – Équipe B (Switch)
 `issuer-service` (C). Le switch relaie aussi la lecture d'état et la soumission d'OTP. Schéma et parcours de
 démonstration : `cartati-acquirer/docs/demo.md`.
 
+## Anti-fraude (CFL-44, CFL-75)
+Trois règles refusent à elles seules : montant, pays, fréquence. Ensuite, un score additionne des indices tirés du
+journal ; à partir de 100, le paiement est refusé (`SUSPICION_FRAUDE`) sans appeler la banque.
+
+| Indice | Points | Quand |
+|--------|--------|-------|
+| `REFUS_REPETES` | 20 par refus | Carte refusée par la banque dans les 10 dernières minutes (pannes non comptées) |
+| `MONTANT_INHABITUEL` | 40 | Au moins 5 fois la moyenne de la carte et 1 000 MAD, après 5 paiements acceptés en 30 jours |
+| `PETIT_PUIS_GROS` | 40 | 20 MAD ou moins accepté, puis 1 000 MAD ou plus dans les 10 minutes |
+| `COMMERCANTS_MULTIPLES` | 40 | 3 autres commerçants en 10 minutes |
+| `CARTES_EN_SERIE` | 60 | 6 cartes différentes refusées chez le même commerçant en 10 minutes |
+| `NUIT` | 20 | Entre 1 h et 5 h au Maroc |
+
+Réglages : `cartati.switch.fraud` dans `application.yml`. Le score et les indices sont dans `transaction_journal`
+(`risk_score`, `risk_signals`) et dans les logs, jamais dans la réponse à A.
+
 ## Lancer en local
 ```bash
 cp .env.example .env          # puis remplir les mots de passe
