@@ -8,11 +8,12 @@ import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalService;
 import com.cartati.switching.journal.TransactionJournalService.IdempotentJournalResult;
 import com.cartati.switching.journal.TransactionStatus;
+import com.cartati.switching.metrics.PaymentMetrics;
 import com.cartati.switching.resilience.IssuerCircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -55,7 +56,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofSeconds(10)).build());
         routingService = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, tokenClient, journalService, timeLimiterRegistry,
-                closedCircuit(), new FaultModeHolder(), fraudDetection);
+                closedCircuit(), new FaultModeHolder(), fraudDetection, nopMetrics());
 
         journalEntry = TransactionJournalEntry.newRequest(
                 TX_ID, 12550L, "MAD", "ECOMMERCE",
@@ -69,6 +70,10 @@ class AuthorizationRoutingServiceCfl69Test {
     /** Disjoncteur neuf : il reste fermé, ces tests ne font jamais assez d'appels pour l'ouvrir. */
     private static IssuerCircuitBreaker closedCircuit() {
         return new IssuerCircuitBreaker(CircuitBreakerRegistry.ofDefaults());
+    }
+
+    private static PaymentMetrics nopMetrics() {
+        return new PaymentMetrics(new SimpleMeterRegistry());
     }
 
     // ── cancel ────────────────────────────────────────────────────────────────
@@ -460,7 +465,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, tokenClient, journalService, shortRegistry,
-                closedCircuit(), new FaultModeHolder(), fraudDetection);
+                closedCircuit(), new FaultModeHolder(), fraudDetection, nopMetrics());
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
@@ -495,7 +500,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 TimeLimiterConfig.custom().timeoutDuration(Duration.ofMillis(100)).build());
         AuthorizationRoutingService svc = new AuthorizationRoutingService(
                 binRoutingService, issuerClient, tokenClient, journalService, shortRegistry,
-                closedCircuit(), new FaultModeHolder(), fraudDetection);
+                closedCircuit(), new FaultModeHolder(), fraudDetection, nopMetrics());
 
         when(binRoutingService.resolveIssuer(any())).thenReturn(ISSUER);
         when(journalService.findOrRecordRequest(any(), eq(ISSUER)))
@@ -541,7 +546,7 @@ class AuthorizationRoutingServiceCfl69Test {
                 .thenReturn(new IdempotentJournalResult(journalEntry, false));
         return new AuthorizationRoutingService(binRoutingService, issuerClient, tokenClient, journalService,
                 TimeLimiterRegistry.of(TimeLimiterConfig.custom().timeoutDuration(timeout).build()),
-                closedCircuit(), holder, fraudDetection);
+                closedCircuit(), holder, fraudDetection, nopMetrics());
     }
 
     private static IssuerAuthorizationResponse authorized() {
