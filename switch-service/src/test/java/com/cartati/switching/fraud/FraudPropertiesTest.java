@@ -19,11 +19,16 @@ class FraudPropertiesTest {
                 "cartati.switch.fraud.max-payments=3",
                 "cartati.switch.fraud.window=5m",
                 "cartati.switch.fraud.max-amount-cents=500",
+                "cartati.switch.fraud.score.threshold=60",
+                "cartati.switch.fraud.score.recent=2m",
                 "cartati.switch.fraud.allowed-countries=FR,ES").run(context -> {
             FraudProperties configured = context.getBean(FraudProperties.class);
             assertEquals(3, configured.getMaxPayments());
             assertEquals(Duration.ofMinutes(5), configured.getWindow());
             assertEquals(500L, configured.getMaxAmountCents());
+            assertEquals(60, configured.getScore().getThreshold());
+            assertEquals(Duration.ofMinutes(2), configured.getScore().getRecent());
+            assertEquals(20, configured.getScore().getRefusalPoints()); // non précisé : valeur par défaut
             assertEquals(List.of("FR", "ES"), configured.getAllowedCountries());
         });
     }
@@ -31,6 +36,8 @@ class FraudPropertiesTest {
     @Test
     void absurdThreshold_preventsStartup() {
         contextRunner().withPropertyValues("cartati.switch.fraud.max-amount-cents=0")
+                .run(context -> assertNotNull(context.getStartupFailure()));
+        contextRunner().withPropertyValues("cartati.switch.fraud.score.threshold=0")
                 .run(context -> assertNotNull(context.getStartupFailure()));
     }
 

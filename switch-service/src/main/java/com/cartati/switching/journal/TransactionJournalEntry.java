@@ -7,6 +7,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 
@@ -14,7 +15,11 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "transaction_journal")
+// CFL-75 : l'anti-fraude relit l'historique de la carte et du commerçant à chaque paiement
+@Table(name = "transaction_journal", indexes = {
+        @Index(name = "idx_journal_card", columnList = "masked_pan, received_at"),
+        @Index(name = "idx_journal_merchant", columnList = "merchant_id, received_at")
+})
 public class TransactionJournalEntry {
 
     @Id
@@ -77,6 +82,17 @@ public class TransactionJournalEntry {
      */
     @Column(name = "authorized_at")
     private Instant authorizedAt;
+
+    /** CFL-74 : la banque n'a pas confirmé l'annulation, l'argent y est peut-être encore réservé. Null = non. */
+    @Column(name = "reversal_pending")
+    private Boolean reversalPending;
+
+    /** CFL-75 : score de l'anti-fraude et indices qui l'expliquent. Null : rien à signaler. */
+    @Column(name = "risk_score")
+    private Integer riskScore;
+
+    @Column(name = "risk_signals", length = 200)
+    private String riskSignals;
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
@@ -166,6 +182,10 @@ public class TransactionJournalEntry {
         this.updatedAt = Instant.now();
     }
 
+    public void setReversalPending(boolean pending) {
+        this.reversalPending = pending;
+    }
+
     public Long getId() { return id; }
     public UUID getTransactionId() { return transactionId; }
     public long getAmount() { return amount; }
@@ -184,6 +204,9 @@ public class TransactionJournalEntry {
     public Instant getReceivedAt() { return receivedAt; }
     public Instant getRespondedAt() { return respondedAt; }
     public Instant getAuthorizedAt() { return authorizedAt; }
+    public boolean isReversalPending() { return Boolean.TRUE.equals(reversalPending); }
+    public Integer getRiskScore() { return riskScore; }
+    public String getRiskSignals() { return riskSignals; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Long getVersion() { return version; }
 }

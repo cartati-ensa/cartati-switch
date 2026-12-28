@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -105,6 +106,19 @@ public class TransactionJournalService {
                 entry.getMaskedPan(), entry.getAmount(), entry.getCurrency(), entry.getRespondedAt());
     }
 
+
+    /** CFL-74 : note qu'une annulation reste à confirmer par la banque, ou qu'elle l'est enfin. */
+    @Transactional
+    public void setReversalPending(UUID transactionId, boolean pending) {
+        repository.findByTransactionIdForUpdate(transactionId)
+                .orElseThrow(() -> new IllegalStateException("Transaction absente du journal : " + transactionId))
+                .setReversalPending(pending);
+    }
+
+    @Transactional(readOnly = true)
+    public List<TransactionJournalEntry> pendingReversals() {
+        return repository.findTop50ByReversalPendingTrueOrderByIdAsc();
+    }
 
     /**
      * CFL-61 : capture acceptée par l'émetteur. Le statut et le mouvement à compenser sont enregistrés

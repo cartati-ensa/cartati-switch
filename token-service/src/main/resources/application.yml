@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: token-service
+  jackson:
+    deserialization:
+      # Piège « montant décimal » : 150.5 centimes est refusé (400) au lieu d'être tronqué à 150
+      accept-float-as-int: false
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/cartati_token}
     username: ${DB_USERNAME:cartati}

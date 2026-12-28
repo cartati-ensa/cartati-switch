@@ -517,8 +517,26 @@ class AuthorizationRoutingServiceCfl69Test {
 
         assertThrows(org.springframework.web.client.ResourceAccessException.class,
                 () -> svc.authorize(authorizeRequest()));
+        verify(issuerClient, times(3)).reverse(ISSUER, TX_ID, "TIMEOUT");
+        verify(journalService).setReversalPending(TX_ID, true); // PendingReversalJob prend la suite
         verify(journalService).recordResponse(
                 eq(TX_ID), eq(TransactionStatus.ANNULEE), eq("BANQUE_INDISPONIBLE"), isNull(), any());
+    }
+
+    /** CFL-74 : une coupure brève pendant l'annulation ne laisse rien à reprendre. */
+    @Test
+    void lostAnswer_reversalPassesOnSecondTry() {
+        AuthorizationRoutingService svc = serviceWithFault(FaultMode.REPONSE_PERDUE, Duration.ofSeconds(10));
+        when(issuerClient.authorize(eq(ISSUER), any())).thenReturn(authorized());
+        when(issuerClient.reverse(ISSUER, TX_ID, "TIMEOUT"))
+                .thenThrow(new org.springframework.web.client.ResourceAccessException("coupure"))
+                .thenReturn(new IssuerOperationResponse(TX_ID, null, "SUCCESS", null, "ANNULEE",
+                        null, null, null, Instant.parse("2026-12-14T10:15:36Z")));
+
+        assertEquals("ANNULEE", svc.authorize(authorizeRequest()).status());
+
+        verify(issuerClient, times(2)).reverse(ISSUER, TX_ID, "TIMEOUT");
+        verify(journalService, never()).setReversalPending(any(), anyBoolean());
     }
 
     /** Double annulation : transaction déjà ANNULEE — pas de nouvel appel à l'émetteur. */

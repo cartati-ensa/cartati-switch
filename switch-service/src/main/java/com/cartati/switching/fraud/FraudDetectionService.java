@@ -1,16 +1,20 @@
 package com.cartati.switching.fraud;
 
 import com.cartati.switching.common.PanMasker;
+import com.cartati.switching.journal.TransactionJournalEntry;
 import com.cartati.switching.journal.TransactionJournalRepository;
 import com.cartati.switching.routing.AcquirerAuthorizationRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 
 /**
- * CFL-44 : trois règles simples, vérifiées avant d'appeler la banque. La règle déclenchée est écrite dans les
+ * CFL-44 : trois règles simples, vérifiées avant d'appeler la banque, puis CFL-75 : un score de risque. La règle déclenchée est écrite dans les
  * logs : la banque renvoie aussi SUSPICION_FRAUDE (CVV faux), le code seul ne dit donc pas qui a refusé.
  */
 @Service
@@ -20,15 +24,63 @@ public class FraudDetectionService {
 
     private final FraudProperties properties;
     private final TransactionJournalRepository journal;
+    private final Clock clock;
 
+    @Autowired
     public FraudDetectionService(FraudProperties properties, TransactionJournalRepository journal) {
-        this.properties = properties;
-        this.journal = journal;
+        this(properties, journal, Clock.systemUTC());
     }
 
-    /** À appeler une fois la demande journalisée : elle fait partie des paiements comptés. */
+    /** Tests : heure choisie. */
+    FraudDetectionService(FraudProperties properties, TransactionJournalRepository journal, Clock clock) {
+        this.properties = properties;
+        this.journal = journal;
+        this.clock = clock;
+    }
+
+    /**
+     * À appeler une fois la demande journalisée : elle fait partie des paiements comptés. Le score est gardé
+     * dans le journal, jamais envoyé à A : il apprendrait au fraudeur comment passer.
+     */
     public boolean isSuspicious(AcquirerAuthorizationRequest request) {
-        return unusualAmount(request) || unexpectedCountry(request) || tooFrequent(request);
+        String brokenRule = brokenRule(request);
+        if (brokenRule != null) {
+            journal.saveRisk(request.transactionId(), properties.getScore().getThreshold(), brokenRule);
+            return true;
+        }
+        return tooRisky(request);
+    }
+
+    private String brokenRule(AcquirerAuthorizationRequest request) {
+        if (unusualAmount(request)) {
+            return "REGLE_MONTANT";
+        }
+        if (unexpectedCountry(request)) {
+            return "REGLE_PAYS";
+        }
+        return tooFrequent(request) ? "REGLE_FREQUENCE" : null;
+    }
+
+    private boolean tooRisky(AcquirerAuthorizationRequest request) {
+        FraudProperties.Score rules = properties.getScore();
+        Instant now = clock.instant();
+        String merchantId = request.merchant().merchantId();
+        List<TransactionJournalEntry> history = journal
+                .findTop200ByMaskedPanAndReceivedAtAfterOrderByReceivedAtDesc(
+                        PanMasker.mask(request.card().pan()), now.minus(rules.getHistory()))
+                .stream().filter(entry -> !entry.getTransactionId().equals(request.transactionId())).toList();
+        long cardsRefused = journal.countCardsRefusedAt(
+                merchantId, now.minus(rules.getRecent()), rules.getThreshold());
+
+        RiskScorer.Risk risk = new RiskScorer(rules).score(request.amount(), merchantId, history, cardsRefused, now);
+        if (risk.score() == 0) {
+            return false;
+        }
+        journal.saveRisk(request.transactionId(), risk.score(), risk.explanation());
+        boolean refused = risk.score() >= rules.getThreshold();
+        log.warn("[transactionId={}] Anti-fraude, score {}/{} : {} ({})", request.transactionId(), risk.score(),
+                rules.getThreshold(), refused ? "paiement refusé" : "paiement accepté", risk.explanation());
+        return refused;
     }
 
     private boolean unusualAmount(AcquirerAuthorizationRequest request) {
@@ -64,7 +116,7 @@ public class FraudDetectionService {
     private boolean tooFrequent(AcquirerAuthorizationRequest request) {
         String maskedPan = PanMasker.mask(request.card().pan());
         long payments = journal.countByMaskedPanAndReceivedAtAfter(
-                maskedPan, Instant.now().minus(properties.getWindow()));
+                maskedPan, clock.instant().minus(properties.getWindow()));
         if (payments <= properties.getMaxPayments()) {
             return false;
         }

@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: switch-service
+  jackson:
+    deserialization:
+      # Piège « montant décimal » : 150.5 centimes est refusé (400) au lieu d'être tronqué à 150
+      accept-float-as-int: false
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/cartati_switch}
     username: ${DB_USERNAME:cartati}
@@ -40,6 +44,10 @@ management:
   zipkin:
     tracing:
       endpoint: ${ZIPKIN_ENDPOINT:http://localhost:9411/api/v2/spans}
+  observations:
+    enable:
+      # CFL-74 : tâche des annulations à relancer (chaque minute), pas de trace, elle noierait les paiements
+      tasks.scheduled.execution: false
 
 logging:
   pattern:
@@ -75,6 +83,8 @@ resilience4j:
 # CFL-38 : table de routage BIN vers service émetteur
 cartati:
   switch:
+    # CFL-74 : annulations que la banque n'a pas confirmées, relancées jusqu'à sa réponse
+    reversal-retry-delay-ms: 60000
     # CFL-61 : chaque nuit à 00:05 UTC, pour la veille
     settlement:
       cron: "0 5 0 * * *"
@@ -85,6 +95,20 @@ cartati:
       window: 60s
       max-amount-cents: 2000000 # 20 000 MAD
       allowed-countries: ["MA"]
+      # CFL-75 : score de risque. Les indices s'additionnent ; refus à partir de "threshold". 0 point = indice désactivé.
+      score:
+        threshold: 100
+        recent: 10m
+        history: 30d
+        refusal-points: 20         # par refus récent de la banque pour cette carte
+        unusual-amount-factor: 5   # au moins 5 fois la moyenne de la carte, et 1 000 MAD
+        unusual-amount-points: 40
+        test-then-big-points: 40   # 20 MAD ou moins, puis 1 000 MAD ou plus
+        merchants: 3               # autres commerçants récents
+        merchants-points: 40
+        refused-cards: 6           # cartes refusées chez le même commerçant
+        refused-cards-points: 60
+        night-points: 20           # entre 1 h et 5 h au Maroc
     routing:
       bin-to-issuer:
         "400000": issuer-service

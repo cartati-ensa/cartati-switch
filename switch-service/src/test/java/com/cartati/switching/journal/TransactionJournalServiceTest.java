@@ -58,6 +58,27 @@ class TransactionJournalServiceTest {
         assertNull(entry.getRespondedAt());
     }
 
+    /** CFL-74 : seules les annulations non confirmées par la banque sont à relancer. */
+    @Test
+    void pendingReversals_listsOnlyUnconfirmedCancellations() {
+        UUID lost = UUID.randomUUID();
+        UUID normal = UUID.randomUUID();
+        journalService.recordRequest(request(lost), "issuer-service");
+        journalService.recordRequest(request(normal), "issuer-service");
+
+        journalService.setReversalPending(lost, true);
+        assertTrue(isPending(lost));
+        assertFalse(isPending(normal));
+
+        journalService.setReversalPending(lost, false);
+        assertFalse(isPending(lost));
+    }
+
+    private boolean isPending(UUID transactionId) {
+        return journalService.pendingReversals().stream()
+                .anyMatch(entry -> entry.getTransactionId().equals(transactionId));
+    }
+
     @Test
     void recordResponse_updatesStatusAndAuthorizationCode() {
         UUID id = UUID.randomUUID();
