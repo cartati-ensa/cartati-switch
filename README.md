@@ -7,7 +7,7 @@ Projet SOA CARTATI · Jira : clé **CFL** · board « CFL – Équipe B (Switch)
 | Dossier | Port | Rôle |
 |---------|------|------|
 | `switch-service/` | 8083 | Routage BIN, journal, idempotence, timeout/reversal, circuit breaker, anti-fraude, compensation |
-| `token-service/` | 8084 | Tokenisation et cryptogramme |
+| `token-service/` | 8084 | Tokenisation et cryptogramme à usage unique (doc : `contracts/tokenization.md`) |
 | `contracts/` | — | Contrat A→B + format du fichier de compensation (propriété de B) |
 | `kafka/` | — | Création des topics et Compose de la VM (doc : `contracts/kafka-topics.md`) |
 | `zipkin/` | — | Zipkin sur la VM (doc : `contracts/tracing.md`) |
@@ -36,9 +36,19 @@ journal ; à partir de 100, le paiement est refusé (`SUSPICION_FRAUDE`) sans ap
 Réglages : `cartati.switch.fraud` dans `application.yml`. Le score et les indices sont dans `transaction_journal`
 (`risk_score`, `risk_signals`) et dans les logs, jamais dans la réponse à A.
 
+## Paiement par QR code (CFL-45)
+Le téléphone n'a jamais le numéro de carte : son QR contient un token et un cryptogramme, valable pour un seul
+paiement pendant 2 minutes. Le switch les échange contre la carte auprès de `token-service`, puis le paiement suit le
+chemin normal, anti-fraude comprise.
+
+- Cryptogramme déjà utilisé, expiré ou inconnu : `REFUSEE` / `SUSPICION_FRAUDE`, sans appeler la banque.
+- Expliquer un rejeu (par qui et quand) : `GET /api/v1/cryptogram-attempts/{transactionId}` sur `token-service`.
+- `token-service` arrêté : 503 pour les paiements par QR, les paiements par carte continuent.
+- Le PAN est chiffré en base. Les routes de `token-service` restent internes, jamais exposées par la Gateway.
+
 ## Lancer en local
 ```bash
-cp .env.example .env          # puis remplir les mots de passe
+cp .env.example .env          # puis remplir les mots de passe et TOKEN_ENCRYPTION_KEY (openssl rand -base64 32)
 docker compose up -d          # Postgres + Kafka + Zipkin
 mvn clean install
 mvn -pl <module> spring-boot:run

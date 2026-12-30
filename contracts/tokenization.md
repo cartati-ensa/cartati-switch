@@ -32,8 +32,8 @@ POST /api/v1/tokens/tok_…/cryptograms        (sans corps)
 → 201 { "token": "tok_…", "cryptogram": "…", "expiresAt": "2026-12-26T10:02:00Z" }
 ```
 
-C ne garde que l'empreinte du PAN : le token doit donc être demandé **à l'émission de la carte**, quand le numéro
-est encore connu. C vérifie que la carte appartient bien au client connecté avant de demander un cryptogramme.
+C ne garde que l'empreinte du PAN : le token est donc demandé **quand le client recopie sa carte** dans l'application
+(CFL-55), et le numéro n'est pas conservé. C vérifie que la carte appartient bien au client connecté avant de demander un cryptogramme.
 
 ## Pour A (terminal)
 
