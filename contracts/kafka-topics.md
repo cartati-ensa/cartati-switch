@@ -13,7 +13,7 @@ réconciliation échoue. Un seul broker suffit pour le projet, mais il n'y a pas
 | Topic | Producteur | Consommateur | Clé | Valeur | Rétention | Taille max |
 |---|---|---|---|---|---|---|
 | `cartati.settlement` | `switch-service` (CFL-61) | `issuer-service` (CFL-62) | `issuerId` | Fichier CSV complet, UTF-8 ([format](settlement-file-format.md)) : 1 message = 1 fichier | 30 jours | 5 Mio |
-| `cartati.notifications` | à définir | à définir | `transactionId` | À définir par la première équipe qui l'utilise | 7 jours | 1 Mio |
+| `cartati.notifications` | `switch-service` | `issuer-service` | `transactionId` | JSON : 1 message = 1 événement (voir plus bas) | 7 jours | 1 Mio |
 
 - Chaque topic a 1 partition : les messages sont lus dans l'ordre d'envoi.
 - Les topics sont créés par `kafka/create-topics.sh`. La création automatique est désactivée : une faute de
@@ -37,6 +37,24 @@ Pour envoyer un fichier de plus de 1 Mio, le producteur doit aussi régler `max.
 - Chaque nuit, les 6 journées avant la veille sont revérifiées : seuls les fichiers corrigés (numéro suivant) ou
   jamais envoyés partent.
 - La journée en cours est acceptée pour la démo. Le fichier est alors partiel ; celui de la nuit le remplace.
+
+### Notifications du porteur
+
+Le switch annonce à la banque ce que le porteur doit apprendre ; elle l'affiche dans son application.
+
+```json
+{ "eventId": "3f6c…:AUTORISEE", "type": "AUTORISEE", "transactionId": "3f6c…", "declineCode": null,
+  "amount": 12550, "currency": "MAD", "occurredAt": "2026-12-30T10:15:31Z" }
+```
+
+- `type` : `AUTORISEE`, `REFUSEE`, `ANNULEE` ou `REMBOURSEMENT`. `amount` est en centimes ; pour un remboursement,
+  c'est le montant de **ce** remboursement.
+- `eventId` est unique : C ignore un événement déjà reçu.
+- Aucune donnée de carte : C retrouve la carte et le client avec `transactionId`. Une transaction qu'elle ne connaît
+  pas (refus de l'anti-fraude avant l'appel à la banque) est ignorée.
+- Groupe de consommateurs : `issuer-service-notifications`, séparé de la compensation.
+- L'envoi se fait après l'enregistrement du paiement et sur un autre thread : Kafka arrêté, les paiements continuent
+  et seules les notifications sont perdues. La compensation, elle, est toujours reprise.
 
 ## 3. Adresses
 
