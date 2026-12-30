@@ -14,3 +14,9 @@ spring:
 eureka:
   client:
     enabled: false
+
+# CFL-30 : pas de Kafka dans les tests ; l'envoi a son propre test (PaymentEventPublisherTest)
+cartati:
+  switch:
+    notifications:
+      enabled: false

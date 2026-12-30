@@ -1,11 +1,13 @@
 package com.cartati.switching.journal;
 
+import com.cartati.switching.notification.PaymentEvent;
 import com.cartati.switching.common.PanMasker;
 import com.cartati.switching.routing.AcquirerAuthorizationRequest;
 import com.cartati.switching.settlement.SettlementMovement;
 import com.cartati.switching.settlement.SettlementMovementRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,13 +25,16 @@ public class TransactionJournalService {
 
     private final TransactionJournalRepository repository;
     private final SettlementMovementRepository movementRepository;
+    private final ApplicationEventPublisher events;
 
     public TransactionJournalService(
             TransactionJournalRepository repository,
-            SettlementMovementRepository movementRepository
+            SettlementMovementRepository movementRepository,
+            ApplicationEventPublisher events
     ) {
         this.repository = repository;
         this.movementRepository = movementRepository;
+        this.events = events;
     }
 
 
@@ -98,7 +103,11 @@ public class TransactionJournalService {
             log.info("[transactionId={}] Réponse {} tardive ignorée (statut conservé={})",
                     transactionId, status, entry.getStatus());
         } else {
+            TransactionStatus previous = entry.getStatus();
             entry.applyResponse(status, declineCode, authorizationCode, respondedAt, otpExpiresAt);
+            if (previous != status) {
+                notifyCardholder(entry);
+            }
             log.info("[transactionId={}] Réponse journalisée : statut={}, codeRefus={}",
                     transactionId, status, declineCode);
         }
@@ -137,24 +146,36 @@ public class TransactionJournalService {
     public JournalDecision recordRefund(
             UUID transactionId, UUID refundId, TransactionStatus status, long amount, Instant respondedAt) {
         JournalDecision decision = recordResponse(transactionId, status, null, null, respondedAt);
-        saveOnce(SettlementMovement.refund(transactionId, refundId, amount, status, respondedAt));
+        if (saveOnce(SettlementMovement.refund(transactionId, refundId, amount, status, respondedAt))) {
+            events.publishEvent(PaymentEvent.ofRefund(
+                    transactionId, refundId, amount, decision.currency(), respondedAt));
+        }
         return decision;
+    }
+
+    /** CFL-30 : envoyé à Kafka après la validation en base (PaymentEventPublisher). */
+    private void notifyCardholder(TransactionJournalEntry entry) {
+        PaymentEvent event = PaymentEvent.ofDecision(entry);
+        if (event != null && entry.getIssuerService() != null) {
+            events.publishEvent(event);
+        }
     }
 
     /**
      * L'émetteur renvoie la même réponse positive à une demande répétée : on ne compte le mouvement qu'une
      * fois. Le verrou pris par recordResponse évite que deux demandes simultanées passent ce contrôle.
      */
-    private void saveOnce(SettlementMovement movement) {
+    private boolean saveOnce(SettlementMovement movement) {
         if (movementRepository.existsByOperationKey(movement.getOperationKey())) {
             log.info("[transactionId={}] Mouvement {} déjà enregistré, ignoré",
                     movement.getTransactionId(), movement.getMovementType());
-            return;
+            return false;
         }
         movementRepository.save(movement);
         log.info("[transactionId={}] Mouvement à compenser : type={}, montant={}, refundId={}",
                 movement.getTransactionId(), movement.getMovementType(),
                 movement.getAmount(), movement.getRefundId());
+        return true;
     }
 
 

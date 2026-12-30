@@ -1,4 +1,12 @@
 // Pipeline cartati-switch: CFL-27 (Jenkins) / CFL-28 (images) / CFL-29 (déploiement)
+/** Vrai si le commit construit est la fusion d'une Pull Request ; au moindre doute, faux : les contrats sont vérifiés. */
+boolean fusionDePr() {
+    return sh(returnStatus: true, label: 'Fusion d\'une PR ?', script: '''
+        git rev-parse -q --verify HEAD^2 >/dev/null &&
+        git log -1 --format=%s | grep -Eq '^Merge pull request #[0-9]+ from '
+    ''') == 0
+}
+
 pipeline {
     agent any
     options {
@@ -37,7 +45,11 @@ pipeline {
         // Tout tourne dans ce job via le runner ci/cfl25-contracts.sh : aucun build job: en attente,
         // aucun Maven en arriere-plan, aucun -T. Le depot courant (B) suit le checkout SCM ; C et A
         // sont epingles sur CFL25_*_REF. Depot Maven vide propre au run.
+        // CFL-25 : une PR ne peut être fusionnée que si cette étape est verte (check obligatoire, branche à jour).
+        // Sur main, la refaire pour la fusion de cette PR ajoute 5 à 8 minutes sans rien vérifier de plus.
+        // Un commit poussé sur main sans PR n'a pas été vérifié : l'étape s'exécute.
         stage('Contrats C->B->A') {
+            when { not { allOf { branch 'main'; expression { fusionDePr() } } } }
             steps {
                 sh '''
                   set -e
